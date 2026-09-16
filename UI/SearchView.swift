@@ -53,6 +53,7 @@ struct SearchView: View {
                         NavigationLink(value: item) {
                             ResultRow(item: item, hit: hit, showScore: backend == .semantic)
                         }
+                        .swipeActions(edge: .leading) { StarButton(item: item) }
                     }
                 }
             }
@@ -219,7 +220,12 @@ struct ResultRow: View {
                 .background(item.type.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.body).lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if item.isStarred {
+                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                    }
+                    Text(item.title).font(.body).lineLimit(2)
+                }
                 if !hit.snippet.isEmpty {
                     Text(hit.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }

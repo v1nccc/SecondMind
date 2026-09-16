@@ -21,6 +21,7 @@ struct RecentView: View {
                 ForEach(items) { item in
                     NavigationLink(value: item) { ItemRow(item: item) }
                         .swipeActions(edge: .leading) {
+                            StarButton(item: item)
                             Button("Re-enrich", systemImage: "sparkles") { Task { await Processor.shared.reEnrich(item, in: ctx) } }
                                 .tint(.purple)
                         }
@@ -71,7 +72,12 @@ struct ItemRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.title).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if item.isStarred {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                }
+                Text(item.title).lineLimit(2)
+            }
             HStack(spacing: 6) {
                 ForEach(item.captures.sorted { $0.capturedAt < $1.capturedAt }) { c in
                     Image(systemName: c.kind.symbol)
@@ -83,6 +89,32 @@ struct ItemRow: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+    }
+}
+
+extension Item {
+    var isStarred: Bool { starredAt != nil }
+
+    /// Starring is a signal, not an edit: it deliberately leaves `updatedAt` alone so a star
+    /// never reshuffles Recently saved.
+    func toggleStar() {
+        starredAt = isStarred ? nil : .now
+    }
+}
+
+/// One tap to mark an item as one that matters. Used in every list and in the detail toolbar.
+struct StarButton: View {
+    let item: Item
+    var labelled = true
+
+    var body: some View {
+        Button {
+            withAnimation { item.toggleStar() }
+        } label: {
+            let label = Label(item.isStarred ? "Unstar" : "Star", systemImage: item.isStarred ? "star.fill" : "star")
+            if labelled { label } else { label.labelStyle(.iconOnly) }   // the title stays as the accessible name
+        }
+        .tint(.yellow)
     }
 }
 

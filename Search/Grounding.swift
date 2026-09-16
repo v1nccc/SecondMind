@@ -15,17 +15,51 @@ nonisolated enum Grounding {
         "dan", "di", "untuk", "ke", "dari", "yang", "dengan", "atau", "pada",
     ]
 
-    /// True when every content word of `text` occurs in `source` (case/diacritic-folded).
-    /// Long words match on a stem-ish prefix so "scholarships" is supported by "scholarship";
-    /// a word the source never mentions — a company, a year, a place — fails the whole text.
-    static func isSupported(_ text: String, by source: String) -> Bool {
+    /// Prose paraphrases, so a summary can't be held to every word — but most of what it
+    /// names must still be in the source.
+    static let minSummarySupport = 0.6
+
+    /// How much of `text` the source actually backs: the share of its content words that occur
+    /// in `source` (case/diacritic-folded). Long words match on a stem-ish prefix so
+    /// "scholarships" is supported by "scholarship".
+    static func supportRatio(_ text: String, by source: String) -> Double {
         let src = fold(source)
-        let content = tokens(text).filter { $0.count > 2 && !connectives.contains($0) }
-        guard !content.isEmpty else { return false }
-        return content.allSatisfy { tok in
-            let probe = tok.count >= 5 ? String(tok.prefix(max(4, tok.count - 2))) : tok
-            return src.contains(probe)
-        }
+        let content = contentWords(text)
+        guard !content.isEmpty else { return 0 }
+        let supported = content.filter { src.contains(probe($0)) }.count
+        return Double(supported) / Double(content.count)
+    }
+
+    /// For a value shown as fact — a title, an entity name. One word the source never mentions,
+    /// a company, a year, a place, fails the whole thing.
+    static func isSupported(_ text: String, by source: String) -> Bool {
+        supportRatio(text, by: source) >= 1
+    }
+
+    /// For prose. Rejects a summary that says substantially more than the source does.
+    static func isMostlySupported(_ text: String, by source: String) -> Bool {
+        supportRatio(text, by: source) >= minSummarySupport
+    }
+
+    /// Enough material for a reading to mean anything. A photo of a scene, a logo, or words on
+    /// clothing yields a handful of tokens with no structure; asked to interpret that, a model
+    /// will invent the context it lacks — so it isn't asked. A detected date, link, or phone
+    /// number counts as an anchor, which is what makes a business card or a flyer worth reading.
+    static let minContentWords = 12
+    static let minAnchoredWords = 4
+
+    static func hasEnoughEvidence(_ text: String, detectedFields: Int) -> Bool {
+        let words = contentWords(text).count
+        if words >= minContentWords { return true }
+        return words >= minAnchoredWords && detectedFields > 0
+    }
+
+    static func contentWords(_ text: String) -> Set<String> {
+        Set(tokens(text).filter { $0.count > 2 && !connectives.contains($0) })
+    }
+
+    private static func probe(_ token: String) -> String {
+        token.count >= 5 ? String(token.prefix(max(4, token.count - 2))) : token
     }
 
     struct Theme: Hashable, Sendable {

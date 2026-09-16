@@ -22,6 +22,7 @@ struct BrowseView: View {
     var body: some View {
         NavigationStack {
             List {
+                starred
                 attention
                 types
                 entityGroups
@@ -40,6 +41,14 @@ struct BrowseView: View {
     }
 
     // MARK: Sections
+
+    /// Most recently starred first — the user's own ordering, not the app's.
+    @ViewBuilder private var starred: some View {
+        let picked = items.filter(\.isStarred).sorted { ($0.starredAt ?? .distantPast) > ($1.starredAt ?? .distantPast) }
+        if !picked.isEmpty {
+            Section { bucketRow("Starred", systemImage: "star.fill", picked) }
+        }
+    }
 
     @ViewBuilder private var attention: some View {
         let deadlines = items.filter { $0.deadline != nil && $0.isOpen }.sorted { $0.deadline! < $1.deadline! }
@@ -123,6 +132,7 @@ struct ItemListView: View {
                 }
             }
             .swipeActions(edge: .leading) {
+                StarButton(item: item)
                 Button("Re-enrich", systemImage: "sparkles") { Task { await Processor.shared.reEnrich(item, in: ctx) } }
                     .tint(.purple)
             }

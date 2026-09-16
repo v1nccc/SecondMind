@@ -43,6 +43,12 @@ struct SettingsView: View {
                     }
                 }
 
+                if let summary = Processor.shared.lastEnrichmentSummary {
+                    Section("Last enrichment run") {
+                        Text(summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Screenshots") {
                     Toggle("Ignore interface chrome", isOn: chromeBinding)
                     Text("Skips the status bar, tab bars, like and comment counts, and on-screen keyboards when reading a screenshot. The image itself is always kept, and the recognized text stays editable.")

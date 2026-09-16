@@ -22,6 +22,7 @@ struct CaptureSheet: View {
     @State private var text = ""
     @State private var link = ""
     @State private var context = ""
+    @State private var starred = false
     @State private var picks: [PhotosPickerItem] = []
     @State private var previews: [UIImage] = []
     @State private var saving = false
@@ -61,6 +62,13 @@ struct CaptureSheet: View {
                     } else if !picks.isEmpty {
                         ProgressView("Loading…")
                     }
+                }
+
+                Section {
+                    Toggle(isOn: $starred) {
+                        Label("Star this", systemImage: starred ? "star.fill" : "star")
+                    }
+                    .tint(.yellow)
                 }
 
                 if mode != .note {
@@ -129,6 +137,7 @@ struct CaptureSheet: View {
             if mode != .note, !note.isEmpty, let target {
                 CaptureStore.addText(note, origin: .userAuthored, to: target, in: ctx)
             }
+            if starred, let target, !target.isStarred { target.toggleStar() }
             try ctx.save()
             dismiss()
             await Processor.shared.run(in: ctx)

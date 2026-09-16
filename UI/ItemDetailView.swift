@@ -46,6 +46,7 @@ struct ItemDetailView: View {
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            StarButton(item: item, labelled: false)
             Button("Add to this item", systemImage: "plus") { attaching = true }
         }
         .sheet(isPresented: $attaching) { CaptureSheet(item: item) }

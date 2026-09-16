@@ -19,6 +19,7 @@ final class Processor {
     static let ocrLanguages: [Locale.Language] = [.init(identifier: "en"), .init(identifier: "id")]
 
     private(set) var isRunning = false
+    private(set) var lastEnrichmentSummary: String?   // what the shared session cost and reused (§9)
     private var forced = Set<UUID>()   // items whose next enrichment skips the language pre-check
 
     enum Stage { case baseline, full }   // baseline: OCR/fetch, detect, chunk, index — fits a 30 s refresh
@@ -107,6 +108,7 @@ final class Processor {
             break
         }
 
+        let batch = Enricher.Batch()   // one session for the whole run: instructions sent once
         var seen = Set<UUID>()
         for item in wanting.compactMap(\.item) where seen.insert(item.id).inserted {
             if Task.isCancelled || ProcessInfo.processInfo.thermalState == .critical { break }
@@ -119,7 +121,7 @@ final class Processor {
 
             let force = forced.remove(item.id) != nil
             let context = Indexer.related(to: item, in: ctx)   // metadata-only RAG context
-            let (status, note) = await Enricher.enrich(item, context: context, skippingLanguageCheck: force, in: ctx)
+            let (status, note) = await Enricher.enrich(item, context: context, batch: batch, skippingLanguageCheck: force, in: ctx)
             for c in targets {
                 c.enrichmentStatus = status
                 c.enrichmentNote = note
@@ -129,6 +131,7 @@ final class Processor {
             if status == .enriched { await Indexer.reindex(item) }
             try? ctx.save()
         }
+        if let summary = batch.summary { lastEnrichmentSummary = summary }
     }
 
     private func process(_ c: Capture, in ctx: ModelContext) async {
@@ -219,8 +222,9 @@ final class Processor {
     /// anchored at capture time, which is justified for a freshly authored note. Two dates → left for review.
     static func applyStatedDeadline(_ item: Item, from note: Capture) {
         guard item.fieldProvenance["deadline"]?.origin != .user else { return }
-        let dates = note.detectedFields.filter { $0.kind == .date && $0.proposedDate != nil }
-        guard dates.count == 1, let field = dates.first else { return }
+        // Same discrimination as enrichment: a date the note only cites as "posted 14 Sept" is not a deadline.
+        let dates = Enricher.dateCandidates(in: [note]).filter { $0.field.proposedDate != nil }
+        guard dates.count == 1, let field = dates.first?.field else { return }
         item.deadline = field.proposedDate
         item.deadlineExpression = field.text
         item.deadlineEvidence = field.reference

@@ -46,18 +46,20 @@ enum CaptureStore {
     static func drainInbox(in ctx: ModelContext) {
         for e in InboxEntry.pending() {
             if !exists(e.id, in: ctx) {
+                var created: Capture?
                 switch e.kind {
                 case .typedText:
                     // A note shared alongside a link or image is the user's own context for it.
                     if let parent = e.attachTo, let item = item(ofCapture: parent, in: ctx) {
-                        addText(e.text ?? "", origin: .userAuthored, to: item, id: e.id, capturedAt: e.capturedAt, in: ctx)
+                        created = addText(e.text ?? "", origin: .userAuthored, to: item, id: e.id, capturedAt: e.capturedAt, in: ctx)
                     } else {
-                        addText(e.text ?? "", origin: .unknown, id: e.id, capturedAt: e.capturedAt, in: ctx)
+                        created = addText(e.text ?? "", origin: .unknown, id: e.id, capturedAt: e.capturedAt, in: ctx)
                     }
-                case .link: if let url = e.url { addLink(url, id: e.id, capturedAt: e.capturedAt, in: ctx) }
-                case .screenshot: addAsset(e.assetFilename, kind: .screenshot, id: e.id, capturedAt: e.capturedAt, in: ctx)
-                case .file: addAsset(e.assetFilename, kind: .file, id: e.id, capturedAt: e.capturedAt, in: ctx)
+                case .link: if let url = e.url { created = addLink(url, id: e.id, capturedAt: e.capturedAt, in: ctx) }
+                case .screenshot: created = addAsset(e.assetFilename, kind: .screenshot, id: e.id, capturedAt: e.capturedAt, in: ctx)
+                case .file: created = addAsset(e.assetFilename, kind: .file, id: e.id, capturedAt: e.capturedAt, in: ctx)
                 }
+                if e.starred, let item = created?.item { item.starredAt = .now }
             }
             if (try? ctx.save()) != nil { e.remove() }
         }

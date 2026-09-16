@@ -57,6 +57,8 @@ final class Item {
     var contextEmbedding: Data?
     var contextEmbeddingVersion: Int?
 
+    var starredAt: Date?                 // the user marked this as one that matters; nil = not starred
+    var snoozedUntil: Date?              // kept out of Today until then; scheduled reminders still fire
     var lastSurfacedAt: Date?
     var lastOpenedAt: Date?
     var surfaceCount: Int

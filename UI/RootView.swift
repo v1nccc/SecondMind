@@ -16,6 +16,7 @@ struct RootView: View {
 
     var body: some View {
         TabView {
+            Tab("Today", systemImage: "sun.max") { TodayView() }
             Tab("Search", systemImage: "magnifyingglass") { SearchView() }
             Tab("Browse", systemImage: "square.grid.2x2") { BrowseView() }
             Tab("Recent", systemImage: "tray") { RecentView() }

@@ -9,6 +9,54 @@
 
 import Foundation
 
+/// What the words around a detected date say it is. The plan (§4) is explicit that a date is a
+/// candidate, not a deadline — this is how a closing date is told apart from "posted 2 days ago".
+/// Every candidate stays in `detectedFields`; this only decides which ones are worth proposing.
+nonisolated enum DateCue: String, Sendable {
+    case deadline, event, published, none
+
+    static let before = 40   // UTF-16 units of context; cues usually precede the date
+    static let after = 25
+
+    static func around(_ field: DetectedField, in text: String) -> DateCue {
+        let ns = text as NSString
+        let range = field.reference.nsRange
+        guard range.location != NSNotFound, NSMaxRange(range) <= ns.length else { return .none }
+        let start = max(0, range.location - before)
+        let end = min(ns.length, NSMaxRange(range) + after)
+        let window = ns.substring(with: NSRange(location: start, length: end - start)).lowercased()
+
+        // Publication first: "Posted 30 September" is a timestamp even though it looks like a date.
+        if publishedCues.contains(where: window.contains) { return .published }
+        if deadlineCues.contains(where: window.contains) { return .deadline }
+        if eventCues.contains(where: window.contains) { return .event }
+        return .none
+    }
+
+    /// Worth proposing as a deadline when the words say it is something to act on, or — with no
+    /// cue either way — when it had not already passed by the time the capture was saved.
+    func isActionable(proposedDate: Date?, capturedAt: Date) -> Bool {
+        guard self != .published else { return false }
+        guard let proposedDate else { return true }   // an unresolved phrase is still worth reviewing
+        guard self == .none else { return true }
+        return proposedDate >= Calendar(identifier: .gregorian).startOfDay(for: capturedAt)
+    }
+
+    private static let publishedCues = [
+        "posted", "published", "uploaded", "shared", "updated", "last edited", " ago", "edited",
+        "diposting", "diunggah", "diperbarui", "dibagikan", " lalu", "yang lalu",
+    ]
+    private static let deadlineCues = [
+        "deadline", "closes", "closing", "close on", "due", "expires", "ends", "ending",
+        "last day", "apply by", "applications", "submit by", "register by", "registration closes",
+        "batas", "ditutup", "paling lambat", "terakhir", "berakhir", "pendaftaran", "tenggat",
+    ]
+    private static let eventCues = [
+        "starts", "start on", "begins", "beginning", "held", "takes place", "interview", "session",
+        "mulai", "dimulai", "dilaksanakan", "acara", "wawancara", "berlangsung",
+    ]
+}
+
 nonisolated enum Detector {
     static let version = 1
     static let maxUnits = 200_000   // bound input size (plan §9)
