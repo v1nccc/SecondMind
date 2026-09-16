@@ -105,7 +105,11 @@ struct AFMProbeView: View {
 
         if onDevice.isAvailable {
             await fill(0, model: onDevice, imageURL: url)
+            #if targetEnvironment(simulator)
+            runs[1].text = "OCRTool is device-only (overlay missing from the simulator SDK)"
+            #else
             await fill(1, model: onDevice, imageURL: url, tools: [OCRTool()])
+            #endif
         }
         await ocr(2, imageURL: url)
         // if cloud.isAvailable { await fill(3, model: cloud, imageURL: url) }

@@ -5,9 +5,17 @@
 
 import SwiftUI
 import SwiftData
+import CoreSpotlight
+import UserNotifications
 
 @main
 struct SecondMindApp: App {
+    init() {
+        CSUserQuery.prepare()   // warms Spotlight's semantic search (plan §5)
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        BackgroundWork.register(container: container)   // must happen before launch finishes
+    }
+
     // Store lives in the App Group so a future widget can read prepared data (plan §7)
     // without ever moving the user's corpus.
     let container: ModelContainer = {
@@ -22,7 +30,7 @@ struct SecondMindApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RecentView()
+            RootView()
         }
         .modelContainer(container)
     }

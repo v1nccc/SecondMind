@@ -10,8 +10,9 @@ import Foundation
 import SwiftData
 
 enum ItemType: String, Codable { case unknown, opportunity, idea, reference, task, contact, other }
+enum OpportunityKind: String, Codable, CaseIterable { case job, internship, scholarship, grant, competition, event, other }
 enum ItemStatus: String, Codable { case active, done, dismissed, archived }
-enum ApplicationState: String, Codable { case unknown, notApplied, applied }
+enum ApplicationState: String, Codable { case unknown, notApplied, applied, interviewing, accepted, rejected }
 enum DateRole: String, Codable { case applicationClose, eventStart, other }
 enum DateResolution: String, Codable { case absent, needsReview, resolved, confirmed }
 enum CaptureKind: String, Codable { case typedText, link, screenshot, file }
@@ -29,10 +30,13 @@ final class Item {
     var updatedAt: Date
 
     var type: ItemType
+    var opportunityKind: OpportunityKind?           // only meaningful when type == .opportunity
+    var suggestedRelations: [SuggestedRelation]?    // model-proposed links to other items
     var title: String
     var summary: String?                 // absent without successful enrichment
     var searchText: String               // derived index material, never the only evidence
     var extractorVersion: Int?
+    var enrichmentLanguage: String?      // "id→en" when the model read a translation, else nil
     var fieldProvenance: [String: FieldProvenance]
 
     // Primary actionable deadline; other dates stay in the source.
@@ -47,6 +51,8 @@ final class Item {
 
     var status: ItemStatus
     var applicationState: ApplicationState
+    var progressUpdatedAt: Date?         // last user progress change (Today/fatigue input, §7)
+    var notificationIDs: [String]?       // pending reminder identifiers we own
 
     var contextEmbedding: Data?
     var contextEmbeddingVersion: Int?
@@ -98,6 +104,9 @@ final class Capture {
     var detectorVersion: Int?
     var regions: [TextRegion]            // OCR line locations
     var enrichmentStatus: EnrichmentStatus
+    var enrichmentAttempts: Int?         // optional: added after first store; lightweight migration
+    var enrichmentNote: String?          // why enrichment is unavailable / failed, for the UI
+    var editedAt: Date?                  // user corrected rawText by hand; OCR must not overwrite it
 
     var canonicalURL: URL?
     var fetchStatus: FetchStatus
@@ -150,6 +159,7 @@ final class Entity {
     @Attribute(.unique) var id: UUID
     var displayName: String
     var normalizedName: String
+    var aliases: [String]?               // other verbatim names seen in sources, lowercased
     var kind: EntityKind
     var items: [Item]
 

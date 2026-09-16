@@ -1,0 +1,132 @@
+//
+//  SettingsView.swift
+//  SecondMind
+//
+//  Reminder policy per kind of item (plan §4: "ask for or offer useful lead time").
+//
+
+import SwiftUI
+import SwiftData
+import UserNotifications
+import Translation
+
+struct SettingsView: View {
+    @Environment(\.modelContext) private var ctx
+    @Environment(\.dismiss) private var dismiss
+    @State private var status: UNAuthorizationStatus = .notDetermined
+    @State private var revision = 0   // settings live in UserDefaults; bump to re-read after a write
+    @State private var translation: LanguageAvailability.Status?
+    @State private var download: TranslationSession.Configuration?
+
+    /// The pilot's language; the bridge itself works for whatever pack is installed.
+    private static let bridgeLanguage = "id"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Notifications") {
+                    LabeledContent("Permission", value: label(status))
+                    if status == .notDetermined {
+                        Button("Allow notifications") {
+                            Task { _ = await Reminders.requestPermission(); status = await Reminders.authorizationStatus() }
+                        }
+                    } else if status == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                        Link("Turn on in Settings", destination: url)
+                    }
+                    Picker("Reminder time", selection: hourBinding) {
+                        ForEach(6..<22, id: \.self) { Text(hourLabel($0)).tag($0) }
+                    }
+                    Picker("Auto-confirm unreviewed deadlines", selection: autoConfirmBinding) {
+                        ForEach(ReminderSettings.autoConfirmOptions, id: \.self) { days in
+                            Text(days == 0 ? "Never" : "\(days) days before").tag(days)
+                        }
+                    }
+                }
+
+                Section("Translation for enrichment") {
+                    LabeledContent("\(Translator.displayName(Self.bridgeLanguage)) ↔ English", value: translationLabel)
+                    if translation == .supported {
+                        Button("Download translation pack", systemImage: "arrow.down.circle") {
+                            download = TranslationSession.Configuration(
+                                source: Locale.Language(identifier: Self.bridgeLanguage), target: Translator.english)
+                        }
+                    }
+                    Text("Captures in a language the on-device model doesn't list yet are read via translation when the pack is installed. Results are labeled as such.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .translationTask(download) { session in
+                    try? await session.prepareTranslation()   // system download sheet
+                    translation = await Translator.status(Self.bridgeLanguage)
+                    if translation == .installed { CaptureStore.requeueUnavailableEnrichment(in: ctx) }
+                }
+
+                ForEach(ReminderCategory.allCases, id: \.self) { category in
+                    Section(category.label) {
+                        Picker("Start", selection: leadBinding(category)) {
+                            ForEach(ReminderSettings.leadOptions, id: \.self) { days in
+                                Text(days == 0 ? "On the day" : "\(days) day\(days == 1 ? "" : "s") before").tag(days)
+                            }
+                        }
+                        Picker("Repeat", selection: cadenceBinding(category)) {
+                            Text("Every day until the deadline").tag(ReminderCadence.daily)
+                            Text("Once").tag(ReminderCadence.once)
+                        }
+                    }
+                }
+
+                Section {
+                    Text("Reminders run only for confirmed deadlines on open items: an opportunity stops once you mark it applied, a task once it's done. Dismissed and archived items never remind. A deadline you haven't reviewed is auto-confirmed close to the date and labeled as such — you can still change or remove it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .id(revision)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task {
+                status = await Reminders.authorizationStatus()
+                translation = await Translator.status(Self.bridgeLanguage)
+            }
+            .onDisappear {
+                Task {
+                    await Reminders.syncAll(in: ctx)
+                    await Processor.shared.run(in: ctx)   // picks up anything requeued by a new pack
+                }
+            }
+        }
+    }
+
+    private var translationLabel: String {
+        switch translation {
+        case .installed: "Installed"
+        case .supported: "Available to download"
+        case .unsupported: "Not supported"
+        default: "Checking…"
+        }
+    }
+
+    private var autoConfirmBinding: Binding<Int> {
+        Binding(get: { ReminderSettings.autoConfirmDays }, set: { ReminderSettings.autoConfirmDays = $0; revision += 1 })
+    }
+    private var hourBinding: Binding<Int> {
+        Binding(get: { ReminderSettings.hour }, set: { ReminderSettings.hour = $0; revision += 1 })
+    }
+    private func leadBinding(_ c: ReminderCategory) -> Binding<Int> {
+        Binding(get: { ReminderSettings.lead(for: c) }, set: { ReminderSettings.setLead($0, for: c); revision += 1 })
+    }
+    private func cadenceBinding(_ c: ReminderCategory) -> Binding<ReminderCadence> {
+        Binding(get: { ReminderSettings.cadence(for: c) }, set: { ReminderSettings.setCadence($0, for: c); revision += 1 })
+    }
+
+    private func hourLabel(_ h: Int) -> String {
+        (Calendar.current.date(from: DateComponents(hour: h)) ?? .now).formatted(date: .omitted, time: .shortened)
+    }
+
+    private func label(_ s: UNAuthorizationStatus) -> String {
+        switch s {
+        case .authorized, .provisional, .ephemeral: "Allowed"
+        case .denied: "Denied"
+        default: "Not asked yet"
+        }
+    }
+}

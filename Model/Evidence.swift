@@ -67,6 +67,13 @@ nonisolated enum ValidationState: String, Codable, Sendable {
     case unvalidated, needsReview, validated, confirmed
 }
 
+/// A model-proposed connection to another item. A suggestion until the user keeps or removes it.
+nonisolated struct SuggestedRelation: Codable, Hashable, Sendable {
+    var itemID: UUID
+    var kind: String        // sameThing | sameTopic
+    var createdAt: Date = .now
+}
+
 /// Who set a field and on what evidence. A later pass must not overwrite `.user`.
 nonisolated struct FieldProvenance: Codable, Hashable, Sendable {
     var origin: ProvenanceOrigin

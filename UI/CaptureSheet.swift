@@ -2,8 +2,9 @@
 //  CaptureSheet.swift
 //  SecondMind
 //
-//  In-app capture: a note, a pasted link, or a screenshot. No filing (plan claim 2).
-//  With `item` set it attaches to that Item instead of creating one.
+//  In-app capture: a note, a pasted link, or screenshots — plus an optional note of
+//  your own about a link or image (your context; enrichment reads it as yours).
+//  No filing (plan claim 2). With `item` set it attaches to that Item instead.
 //
 
 import SwiftUI
@@ -11,7 +12,7 @@ import SwiftData
 import PhotosUI
 
 struct CaptureSheet: View {
-    enum Mode: String, CaseIterable { case note = "Note", link = "Link", screenshot = "Screenshot" }
+    enum Mode: String, CaseIterable { case note = "Note", link = "Link", screenshot = "Screenshots" }
 
     @Environment(\.modelContext) private var ctx
     @Environment(\.dismiss) private var dismiss
@@ -20,7 +21,10 @@ struct CaptureSheet: View {
     @State private var mode: Mode = .note
     @State private var text = ""
     @State private var link = ""
-    @State private var pick: PhotosPickerItem?
+    @State private var context = ""
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var previews: [UIImage] = []
+    @State private var saving = false
     @State private var error: String?
 
     var body: some View {
@@ -40,21 +44,44 @@ struct CaptureSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 case .screenshot:
-                    PhotosPicker(selection: $pick, matching: .images) {
-                        Label(pick == nil ? "Choose screenshot" : "Screenshot chosen", systemImage: "photo")
+                    PhotosPicker(selection: $picks, maxSelectionCount: 10, matching: .images) {
+                        Label(picks.isEmpty ? "Choose screenshots" : "Change selection", systemImage: "photo.on.rectangle")
+                    }
+                    if !previews.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(previews.enumerated()), id: \.offset) { _, image in
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 8))
+                                }
+                            }
+                        }
+                        Text("\(previews.count) image\(previews.count == 1 ? "" : "s") — they'll share one item. Nothing is saved until you tap Save.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !picks.isEmpty {
+                        ProgressView("Loading…")
+                    }
+                }
+
+                if mode != .note {
+                    Section {
+                        TextField("Add a note about this — optional", text: $context, axis: .vertical).lineLimit(1...4)
+                    } footer: {
+                        Text("Your own words: why you saved it, what to do with it. Mention a deadline (“apply by 30 Sept”) and it's set as confirmed. Enrichment reads this as your context, not as part of the source.")
                     }
                 }
 
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle(item == nil ? "Capture" : "Attach")
+            .navigationTitle(item == nil ? "Capture" : "Add to this item")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }.disabled(!canSave)
+                    Button("Save") { Task { await save() } }.disabled(!canSave || saving)
                 }
             }
+            .task(id: picks) { await loadPreviews() }
         }
     }
 
@@ -62,25 +89,45 @@ struct CaptureSheet: View {
         switch mode {
         case .note: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .link: URL(string: link)?.host() != nil
-        case .screenshot: pick != nil
+        case .screenshot: !picks.isEmpty
+        }
+    }
+
+    private func loadPreviews() async {
+        previews = []
+        for pick in picks {
+            if let data = try? await pick.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                previews.append(image)
+            }
         }
     }
 
     private func save() async {
+        saving = true
+        defer { saving = false }
         do {
+            var target = item
             switch mode {
             case .note:
-                CaptureStore.addText(text, origin: .userAuthored, to: item, in: ctx)
+                let c = CaptureStore.addText(text, origin: .userAuthored, to: item, in: ctx)
+                target = target ?? c.item
             case .link:
                 guard let url = URL(string: link) else { return }
-                CaptureStore.addLink(url, to: item, in: ctx)
+                let c = CaptureStore.addLink(url, to: item, in: ctx)
+                target = target ?? c.item
             case .screenshot:
-                guard let pick, let data = try await pick.loadTransferable(type: Data.self) else {
-                    error = "Couldn't load that image."
-                    return
+                // Several images become several captures on one item — the first creates it.
+                for pick in picks {
+                    guard let data = try await pick.loadTransferable(type: Data.self) else { continue }
+                    let ext = pick.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    let c = try CaptureStore.addScreenshot(data, ext: ext, to: target, in: ctx)
+                    target = target ?? c.item
                 }
-                let ext = pick.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                try CaptureStore.addScreenshot(data, ext: ext, to: item, in: ctx)
+                guard target != nil else { error = "Couldn't load those images."; return }
+            }
+            let note = context.trimmingCharacters(in: .whitespacesAndNewlines)
+            if mode != .note, !note.isEmpty, let target {
+                CaptureStore.addText(note, origin: .userAuthored, to: target, in: ctx)
             }
             try ctx.save()
             dismiss()
