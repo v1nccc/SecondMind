@@ -143,9 +143,12 @@ final class Processor {
             case .screenshot:
                 guard let name = c.assetFilename else { throw ProcessingError.missingAsset }
                 if c.editedAt == nil {   // a hand-corrected OCR text is the user's; don't overwrite it
-                    let out = try await OCR.recognize(imageURL: AppGroup.assets.appending(path: name), languages: Self.ocrLanguages)
+                    let out = try await OCR.recognize(imageURL: AppGroup.assets.appending(path: name),
+                                                      languages: Self.ocrLanguages,
+                                                      filterChrome: ScreenNoise.isEnabled)
                     replaceText(of: c, with: out.text)
                     c.regions = out.regions
+                    c.filteredLineCount = out.filteredLines
                 }
             case .link:
                 await fetchMetadata(for: c)   // the URL is already searchable; metadata is a bonus

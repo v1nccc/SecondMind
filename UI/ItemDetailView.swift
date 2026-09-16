@@ -399,6 +399,11 @@ struct CaptureCard: View {
                 Text(originLabel).font(.caption2).foregroundStyle(.secondary)
             }
 
+            if let filtered = capture.filteredLineCount, filtered > 0 {
+                Text("\(filtered) interface line\(filtered == 1 ? "" : "s") ignored — tap the image to check nothing was missed")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+
             if !capture.detectedFields.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -412,6 +417,12 @@ struct CaptureCard: View {
                 if capture.kind == .screenshot {
                     PhotosPicker(selection: $replacement, matching: .images) {
                         Label("Replace image", systemImage: "photo.on.rectangle.angled")
+                    }
+                    if capture.editedAt == nil {
+                        Button("Re-read", systemImage: "text.viewfinder") {
+                            CaptureStore.reprocess(capture, in: ctx)
+                            Task { await Processor.shared.run(in: ctx); onSourceChanged() }
+                        }
                     }
                 }
                 if (capture.item?.captures.count ?? 0) > 1 {

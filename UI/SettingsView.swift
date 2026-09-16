@@ -43,6 +43,12 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Screenshots") {
+                    Toggle("Ignore interface chrome", isOn: chromeBinding)
+                    Text("Skips the status bar, tab bars, like and comment counts, and on-screen keyboards when reading a screenshot. The image itself is always kept, and the recognized text stays editable.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("Translation for enrichment") {
                     LabeledContent("\(Translator.displayName(Self.bridgeLanguage)) ↔ English", value: translationLabel)
                     if translation == .supported {
@@ -105,6 +111,9 @@ struct SettingsView: View {
         }
     }
 
+    private var chromeBinding: Binding<Bool> {
+        Binding(get: { ScreenNoise.isEnabled }, set: { ScreenNoise.isEnabled = $0; revision += 1 })
+    }
     private var autoConfirmBinding: Binding<Int> {
         Binding(get: { ReminderSettings.autoConfirmDays }, set: { ReminderSettings.autoConfirmDays = $0; revision += 1 })
     }

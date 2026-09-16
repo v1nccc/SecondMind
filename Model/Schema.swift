@@ -103,6 +103,7 @@ final class Capture {
     var detectedFields: [DetectedField]
     var detectorVersion: Int?
     var regions: [TextRegion]            // OCR line locations
+    var filteredLineCount: Int?          // interface chrome dropped by the last OCR pass
     var enrichmentStatus: EnrichmentStatus
     var enrichmentAttempts: Int?         // optional: added after first store; lightweight migration
     var enrichmentNote: String?          // why enrichment is unavailable / failed, for the UI
