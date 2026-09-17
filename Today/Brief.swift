@@ -11,6 +11,10 @@
 //  guessed ("do not claim inferred topical relevance without evidence"). Every reason a card
 //  gives is therefore a recorded fact — a date, a star, a gap since it was last opened.
 //
+//  The brief is a daily thing: urgent dates are always live, the rediscovery half is picked
+//  once per calendar day and kept, and "not today" lasts until tomorrow. Fatigue decides which
+//  items rotate into the capped half; it never removes an item from consideration for good.
+//
 //  Pure Foundation, so Checks/ can pin the behaviour.
 //
 
@@ -33,33 +37,41 @@ nonisolated enum Brief {
     static let horizonDays = 30       // beyond this a deadline isn't yet today's problem
     static let urgentWithinDays = 7   // inside this it always shows, whatever else scores higher
     static let maxRediscovery = 3     // the plan's 3–5 cap applies to the non-urgent half
-    static let snoozeDays = 7
-    static let resurfaceGapHours = 4  // don't re-count a surfacing when the tab is reopened
 
     // MARK: Selection
 
-    /// Indices to show, urgent deadlines first (soonest first), then the best-scoring few.
+    /// Urgent dates first (soonest first), then the best few worth revisiting.
     /// Urgent items are not subject to the cap — a ranking must never hide a closing date.
     static func select(_ signals: [BriefSignals], now: Date = .now) -> [Int] {
-        let live = signals.indices.filter { signals[$0].isOpen && !isSnoozed(signals[$0], now: now) }
-        let urgent = live
+        let dated = urgent(signals, now: now)
+        return dated + worthRevisiting(signals, excluding: Set(dated), now: now)
+    }
+
+    static func urgent(_ signals: [BriefSignals], now: Date = .now) -> [Int] {
+        signals.indices
             .filter { isUrgent(signals[$0], now: now) }
-            .sorted { (signals[$0].deadline ?? .distantFuture) < (signals[$1].deadline ?? .distantFuture) }
-        let taken = Set(urgent)
-        let rest = live
-            .filter { !taken.contains($0) }
-            .map { (index: $0, score: score(signals[$0], now: now)) }
-            .filter { $0.score > 0 }
-            .sorted { $0.score > $1.score }
-            .prefix(maxRediscovery)
-            .map(\.index)
-        return urgent + rest
+            .sorted { (signals[$0].deadline ?? .distantFuture, $0) < (signals[$1].deadline ?? .distantFuture, $1) }
+    }
+
+    /// The capped half. Fatigue orders it, so recently shown items give way to others — but an
+    /// eligible item is never scored out of existence: with few candidates, it simply shows again.
+    static func worthRevisiting(_ signals: [BriefSignals], excluding taken: Set<Int> = [], now: Date = .now) -> [Int] {
+        Array(signals.indices
+            .filter { !taken.contains($0) && isEligible(signals[$0], now: now) && !isUrgent(signals[$0], now: now) }
+            .sorted { (raw(signals[$0], now: now), -$0) > (raw(signals[$1], now: now), -$1) }
+            .prefix(maxRediscovery))
     }
 
     static func isUrgent(_ s: BriefSignals, now: Date) -> Bool {
         guard s.isOpen, !isSnoozed(s, now: now), s.deadlineUsable, let deadline = s.deadline else { return false }
         let days = daysUntil(deadline, from: now)
         return days >= 0 && days <= urgentWithinDays
+    }
+
+    /// Has a reason to be here at all: a date in range, time enough to be worth rediscovering, or a star.
+    static func isEligible(_ s: BriefSignals, now: Date) -> Bool {
+        guard s.isOpen, !isSnoozed(s, now: now) else { return false }
+        return timeSensitive(s, now: now) > 0 || rediscovery(s, now: now) > 0 || s.starred
     }
 
     static func isSnoozed(_ s: BriefSignals, now: Date) -> Bool {
@@ -70,8 +82,12 @@ nonisolated enum Brief {
 
     static func score(_ s: BriefSignals, now: Date = .now) -> Double {
         guard s.isOpen, !isSnoozed(s, now: now) else { return 0 }
-        let mark = s.starred ? 10.0 : 0
-        return max(0, timeSensitive(s, now: now) + rediscovery(s, now: now) + mark - fatigue(s, now: now))
+        return max(0, raw(s, now: now))
+    }
+
+    /// Unclamped, for ordering: two worn-out items still need an order between them.
+    private static func raw(_ s: BriefSignals, now: Date) -> Double {
+        timeSensitive(s, now: now) + rediscovery(s, now: now) + (s.starred ? 10 : 0) - fatigue(s, now: now)
     }
 
     /// Rises as the date approaches. An unconfirmed date still counts, at less than half weight —
@@ -123,5 +139,31 @@ nonisolated enum Brief {
 
     static func daysSince(_ date: Date, now: Date) -> Int {
         max(0, -daysUntil(date, from: now))
+    }
+
+    /// "Not today" ends at midnight, not after a fixed number of hours.
+    static func startOfTomorrow(after now: Date) -> Date {
+        let cal = Calendar(identifier: .gregorian)
+        return cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
+    }
+
+    static func dayKey(_ date: Date) -> String {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}
+
+/// Today's rediscovery picks, kept for the calendar day so the brief doesn't reshuffle every time
+/// the tab opens — and so "reset" has an original to return to.
+nonisolated enum BriefStore {
+    static var day: String? { ReminderSettings.defaults.string(forKey: "brief.day") }
+
+    static var ids: [UUID] {
+        (ReminderSettings.defaults.stringArray(forKey: "brief.ids") ?? []).compactMap(UUID.init(uuidString:))
+    }
+
+    static func save(day: String, ids: [UUID]) {
+        ReminderSettings.defaults.set(day, forKey: "brief.day")
+        ReminderSettings.defaults.set(ids.map(\.uuidString), forKey: "brief.ids")
     }
 }

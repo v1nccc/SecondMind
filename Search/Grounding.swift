@@ -70,8 +70,10 @@ nonisolated enum Grounding {
     }
 
     struct Synthesis: Hashable, Sendable {
+        var overview = ""
         var themes: [Theme]
         var openQuestions: [String]
+        var removedClaims = 0     // overview sentences and themes dropped by `checkClaims`
     }
 
     /// Drops citations that don't exist, themes left without evidence, "statedByUser" claims
@@ -86,8 +88,107 @@ nonisolated enum Grounding {
             }
             themes.append(t)
         }
-        let questions = s.openQuestions.filter { isSupported($0, by: userText) }
-        return Synthesis(themes: themes, openQuestions: questions)
+        var out = s
+        out.themes = themes
+        out.openQuestions = s.openQuestions.filter { isSupported($0, by: userText) }
+        return out
+    }
+
+    // MARK: Claims in generated prose
+
+    /// Written prose can't be held to every word, but the claims that do harm when wrong can be
+    /// checked mechanically: numbers, explicit dates, and names. A sentence stating any of these
+    /// that the evidence doesn't contain is removed; a theme whose claim does is dropped.
+    ///
+    /// Known gaps, deliberately left: numbers written as words ("three jobs") and relative dates
+    /// without digits ("tomorrow") aren't checked — the instructions ask for digits, and the facts
+    /// the model receives already carry "in N days".
+    static func checkClaims(_ s: Synthesis, evidence: String) -> Synthesis {
+        let allowed = Allowed(evidence: evidence)
+        var out = s
+        let (overview, removed) = keepSupportedSentences(stripCitations(s.overview), allowed: allowed)
+        out.overview = overview
+        let themes = s.themes.filter { keepSupportedSentences($0.claim, allowed: allowed).removed == 0 }
+        out.removedClaims = s.removedClaims + removed + (s.themes.count - themes.count)
+        out.themes = themes
+        return out
+    }
+
+    struct Allowed {
+        let folded: String
+        let numbers: Set<Int>
+        let dates: [Date]
+
+        init(evidence: String) {
+            folded = Grounding.fold(evidence)
+            numbers = Grounding.numbers(in: evidence)
+            dates = Grounding.explicitDates(in: evidence)
+        }
+    }
+
+    static func isGrounded(sentence: String, allowed: Allowed) -> Bool {
+        if !numbers(in: sentence).isSubset(of: allowed.numbers) { return false }
+        let cal = Calendar(identifier: .gregorian)
+        for date in explicitDates(in: sentence) where !allowed.dates.contains(where: { cal.isDate($0, inSameDayAs: date) }) {
+            return false
+        }
+        return properNames(in: sentence).allSatisfy { allowed.folded.contains(probe(fold($0))) }
+    }
+
+    /// Paragraphs survive; only the offending sentences go.
+    static func keepSupportedSentences(_ text: String, allowed: Allowed) -> (text: String, removed: Int) {
+        var paragraphs: [String] = []
+        var removed = 0
+        for paragraph in text.components(separatedBy: .newlines) {
+            let ns = paragraph as NSString
+            var kept: [String] = []
+            ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .bySentences) { sub, _, _, _ in
+                let sentence = (sub ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !sentence.isEmpty else { return }
+                if isGrounded(sentence: sentence, allowed: allowed) { kept.append(sentence) } else { removed += 1 }
+            }
+            if !kept.isEmpty { paragraphs.append(kept.joined(separator: " ")) }
+        }
+        return (paragraphs.joined(separator: "\n\n"), removed)
+    }
+
+    static func numbers(in text: String) -> Set<Int> {
+        var out = Set<Int>()
+        var digits = ""
+        for ch in text + " " {
+            if ch.isASCII, ch.isNumber { digits.append(ch) }
+            else if !digits.isEmpty { if let n = Int(digits.prefix(12)) { out.insert(n) }; digits = "" }
+        }
+        return out
+    }
+
+    /// Dates written with digits ("18 September", "18/9"). Relative phrases are left to the number check.
+    static func explicitDates(in text: String) -> [Date] {
+        Detector.detect(text, captureID: UUID(), revision: 0)
+            .filter { $0.kind == .date && $0.text.contains(where: \.isNumber) }
+            .compactMap(\.proposedDate)
+    }
+
+    /// Capitalized words that aren't opening a sentence and aren't calendar words — the names of
+    /// organizations, people, programs, and places.
+    static func properNames(in sentence: String) -> [String] {
+        let words = sentence.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        return words.dropFirst().filter { word in
+            word.count >= 3 && (word.first?.isUppercase ?? false)
+                && word.contains(where: \.isLetter)
+                && !calendarWords.contains(fold(word))
+        }
+    }
+
+    private static let calendarWords: Set<String> = [
+        "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "januari", "februari", "maret", "mei", "juni", "juli", "agustus", "oktober", "desember",
+        "senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu",
+    ]
+
+    private static func stripCitations(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\s*\\[\\d+(\\s*,\\s*\\d+)*\\]", with: "", options: .regularExpression)
     }
 
     /// Citations into a numbered list: in range, unique, ordered. Anything else is dropped.

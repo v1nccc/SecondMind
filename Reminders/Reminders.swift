@@ -20,6 +20,11 @@ extension Item {
         }
     }
 
+    var isOpportunity: Bool { type == .opportunity }
+
+    /// Applied, or further along (interviewing, a decision).
+    var hasApplied: Bool { [.applied, .interviewing, .accepted, .rejected].contains(applicationState) }
+
     /// Still needs attention: active, and — for opportunities — not yet applied.
     var isOpen: Bool {
         status == .active && (type != .opportunity || [.unknown, .notApplied].contains(applicationState))

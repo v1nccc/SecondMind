@@ -6,15 +6,24 @@
 //  backlog, page dots so the size is never a mystery, and a reason on every card. Actions
 //  are buttons rather than swipe-to-destroy: nothing here should be lost by a flick.
 //
+//  One brief per day. It is rebuilt whenever the tab or the app becomes visible and at midnight;
+//  a new day brings back everything set aside, and Reset does the same on demand.
+//
 
 import SwiftUI
 import SwiftData
 
 struct TodayView: View {
     @Environment(\.modelContext) private var ctx
+    @Environment(\.scenePhase) private var phase
     @Query private var items: [Item]
     @State private var cards: [Item] = []
     @State private var openItem: Item?
+
+    private var setAside: Int {
+        let now = Date.now
+        return items.filter { $0.isOpen && ($0.snoozedUntil ?? .distantPast) > now }.count
+    }
 
     var body: some View {
         NavigationStack {
@@ -26,7 +35,10 @@ struct TodayView: View {
                     } else {
                         TabView {
                             ForEach(cards) { item in
-                                BriefCard(item: item, onSnooze: { snooze(item) }, onOpen: { openItem = item })
+                                BriefCard(item: item,
+                                          onSetAside: { setAside(item) },
+                                          onActed: { withAnimation { cards.removeAll { $0.id == item.id } } },
+                                          onOpen: { openItem = item })
                                     .padding(.horizontal, 20)
                                     .padding(.bottom, 44)   // room for the page dots
                             }
@@ -39,9 +51,22 @@ struct TodayView: View {
                 .padding(.vertical)
             }
             .navigationTitle("Today")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Reset today", systemImage: "arrow.counterclockwise") { withAnimation { build(reset: true) } }
+                        .accessibilityHint("Brings back everything you set aside today")
+                }
+            }
             .navigationDestination(for: Item.self) { ItemDetailView(item: $0) }
             .navigationDestination(item: $openItem) { ItemDetailView(item: $0) }
-            .task { build() }
+            .onAppear { build() }
+            .onChange(of: phase) { _, now in if now == .active { build() } }
+            .task {
+                // Midnight while the app is open: the day turns over without anything else happening.
+                for await _ in NotificationCenter.default.notifications(named: UIApplication.significantTimeChangeNotification) {
+                    build()
+                }
+            }
             .refreshable { build() }
         }
     }
@@ -58,8 +83,8 @@ struct TodayView: View {
     }
 
     private var summary: String {
-        guard !cards.isEmpty else { return "You're clear" }
-        let urgent = cards.filter { $0.wantsReminders && Brief.daysUntil($0.deadline ?? .distantFuture, from: .now) <= Brief.urgentWithinDays }.count
+        guard !cards.isEmpty else { return setAside > 0 ? "All set aside for today" : "You're clear" }
+        let urgent = cards.filter { Brief.isUrgent($0.briefSignals, now: .now) }.count
         switch urgent {
         case 0: return "\(cards.count) worth a look"
         case cards.count: return urgent == 1 ? "1 date coming up" : "\(urgent) dates coming up"
@@ -67,21 +92,37 @@ struct TodayView: View {
         }
     }
 
-    private var clear: some View {
-        ContentUnavailableView {
-            Label("Nothing needs you today", systemImage: "checkmark.circle")
-        } description: {
-            Text(items.isEmpty
-                 ? "Share a link or a screenshot and it will show up here when it matters."
-                 : "No dates coming up and nothing waiting to be revisited.")
+    /// Being clear and having set everything aside are different answers, so they read differently.
+    @ViewBuilder private var clear: some View {
+        if setAside > 0 {
+            ContentUnavailableView {
+                Label("Set aside for today", systemImage: "moon.zzz")
+            } description: {
+                Text("You set \(setAside) aside. \(setAside == 1 ? "It comes" : "They come") back tomorrow.")
+            } actions: {
+                Button("Bring them back") { withAnimation { build(reset: true) } }
+                    .buttonStyle(.bordered)
+            }
+            .frame(height: 280)
+        } else {
+            ContentUnavailableView {
+                Label("Nothing needs you today", systemImage: "checkmark.circle")
+            } description: {
+                Text(items.isEmpty
+                     ? "Share a link or a screenshot and it will show up here when it matters."
+                     : "No dates coming up and nothing waiting to be revisited.")
+            }
+            .frame(height: 260)
         }
-        .frame(height: 260)
     }
 
     @ViewBuilder private var waiting: some View {
-        let pending = items.filter { $0.isOpen && $0.deadline != nil && !cards.contains($0) }.count
-        if pending > 0 {
-            Text("\(pending) more with dates further out — see Browse")
+        let now = Date.now
+        let later = items.filter {
+            $0.isOpen && $0.deadline != nil && !cards.contains($0) && ($0.snoozedUntil ?? .distantPast) <= now
+        }.count
+        if later > 0 {
+            Text("\(later) more with dates further out — see Browse")
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
         }
@@ -89,27 +130,57 @@ struct TodayView: View {
 
     // MARK: Brief
 
-    private func build() {
-        let candidates = items.filter { $0.isOpen }
-        let picked = Brief.select(candidates.map(\.briefSignals)).map { candidates[$0] }
-        cards = picked
-        record(picked)
-    }
+    /// Urgent dates are computed live, so a capture made at noon closing in three days shows at
+    /// noon. The rediscovery half is picked once per day and kept: opening the tab again doesn't
+    /// reshuffle it, and Reset returns exactly to this morning's picks.
+    private func build(reset: Bool = false) {
+        let now = Date.now
+        let today = Brief.dayKey(now)
+        let isNewDay = BriefStore.day != today
 
-    /// An appearance is logged as `surfaced`, never as `opened` — the plan is explicit that being
-    /// on screen is not evidence of being read. Re-opening the tab within a few hours doesn't re-count.
-    private func record(_ shown: [Item]) {
-        let cutoff = Date.now.addingTimeInterval(-Double(Brief.resurfaceGapHours) * 3600)
-        for item in shown where (item.lastSurfacedAt ?? .distantPast) < cutoff {
-            item.lastSurfacedAt = .now
-            item.surfaceCount += 1
-            ctx.insert(Interaction(kind: .surfaced, item: item))
+        if isNewDay || reset {
+            for item in items where item.snoozedUntil != nil { item.snoozedUntil = nil }
         }
+
+        let open = items.filter(\.isOpen)
+        let signals = open.map(\.briefSignals)
+        let dated = Brief.urgent(signals, now: now)
+
+        var picked = isNewDay ? [] : BriefStore.ids
+        if picked.count < Brief.maxRediscovery {
+            // Top up free slots only. A card set aside or acted on keeps its slot, so the brief
+            // gets shorter through the day instead of refilling.
+            let taken = Set(dated).union(open.indices.filter { picked.contains(open[$0].id) })
+            picked += Brief.worthRevisiting(signals, excluding: taken, now: now)
+                .prefix(Brief.maxRediscovery - picked.count)
+                .map { open[$0].id }
+        }
+        BriefStore.save(day: today, ids: picked)
+
+        let byID = Dictionary(uniqueKeysWithValues: open.map { ($0.id, $0) })
+        let revisit = picked.compactMap { byID[$0] }.filter {
+            let s = $0.briefSignals
+            return !Brief.isSnoozed(s, now: now) && !Brief.isUrgent(s, now: now)
+        }
+        cards = dated.map { open[$0] } + revisit
+        record(cards, now: now)
         try? ctx.save()
     }
 
-    private func snooze(_ item: Item) {
-        item.snoozedUntil = Calendar.current.date(byAdding: .day, value: Brief.snoozeDays, to: .now)
+    /// An appearance is logged as `surfaced`, never as `opened` — the plan is explicit that being
+    /// on screen is not evidence of being read. Counted at most once per item per day.
+    private func record(_ shown: [Item], now: Date) {
+        let startOfToday = Calendar(identifier: .gregorian).startOfDay(for: now)
+        for item in shown where (item.lastSurfacedAt ?? .distantPast) < startOfToday {
+            item.lastSurfacedAt = now
+            item.surfaceCount += 1
+            ctx.insert(Interaction(kind: .surfaced, item: item))
+        }
+    }
+
+    /// Until midnight, not for a week. Scheduled reminders are unaffected.
+    private func setAside(_ item: Item) {
+        item.snoozedUntil = Brief.startOfTomorrow(after: .now)
         ctx.insert(Interaction(kind: .dismissed, item: item))
         try? ctx.save()
         withAnimation { cards.removeAll { $0.id == item.id } }
@@ -120,7 +191,8 @@ struct TodayView: View {
 struct BriefCard: View {
     @Environment(\.modelContext) private var ctx
     let item: Item
-    let onSnooze: () -> Void
+    let onSetAside: () -> Void
+    let onActed: () -> Void
     let onOpen: () -> Void
 
     private var signals: BriefSignals { item.briefSignals }
@@ -149,7 +221,7 @@ struct BriefCard: View {
 
             HStack {
                 primaryAction
-                Button("Snooze", systemImage: "clock.arrow.circlepath", action: onSnooze)
+                Button("Not today", systemImage: "moon.zzz", action: onSetAside)
                     .buttonStyle(.bordered)
                 Spacer()
                 Button("Open", action: onOpen).buttonStyle(.bordered)
@@ -181,9 +253,9 @@ struct BriefCard: View {
                 }
                 item.progressUpdatedAt = .now
                 item.updatedAt = .now
-                ctx.insert(Interaction(kind: .actioned, item: item))
+                ctx.insert(Interaction(kind: .actioned, item: item))   // acted on — not also logged as dismissed
                 Task { await Reminders.sync(item) }
-                onSnooze()   // acted on: it leaves the brief the same way
+                onActed()
             }
             .buttonStyle(.borderedProminent)
         }

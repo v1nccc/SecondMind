@@ -132,11 +132,13 @@ struct SearchView: View {
                     }
                 }
             }
-            if afmAvailable, !result.hits.isEmpty {
+            // Facts need no model, so Explain is always there; only the written overview needs one.
+            if !result.hits.isEmpty {
                 Button("Explain these \(result.hits.count) results", systemImage: "text.book.closed") { explaining = true }
                     .font(.subheadline)
-            } else if !afmAvailable {
-                Text("Related terms and Explain need Apple Intelligence: \(afmNote)")
+            }
+            if !afmAvailable {
+                Text("Related terms and the written overview need Apple Intelligence: \(afmNote)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let note = result.semanticNote {

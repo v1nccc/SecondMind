@@ -133,16 +133,33 @@ enum Indexer {
     /// Bounded evidence for synthesis: the matched chunk per hit (else the item's opening text),
     /// each tagged with whether it is the user's own words.
     static func passages(from result: Result, limit: Int = Synthesizer.maxPassages) -> [Passage] {
-        result.hits.prefix(limit).enumerated().compactMap { i, hit in
+        let found = result.hits.prefix(limit).compactMap { hit -> Passage? in
             guard let item = result.items[hit.itemID] else { return nil }
             let capture = hit.reference.flatMap { r in item.captures.first { $0.id == r.captureID } } ?? item.captures.first
             let chunk = hit.reference.flatMap { r in capture?.chunks.first { $0.sourceReferences.first?.utf16Offset == r.utf16Offset } }
             let text = chunk?.text ?? item.searchText
-            return Passage(index: i, itemID: item.id, title: item.title,
+            return Passage(index: 0, itemID: item.id, title: item.title,
                            text: String(text.prefix(Synthesizer.maxPassageChars)),
                            userAuthored: capture?.contentOrigin == .userAuthored,
-                           reference: hit.reference)
+                           reference: hit.reference,
+                           meta: passageMeta(item))
         }
+        // Indices assigned after filtering, so citations always run 0..<count.
+        return found.enumerated().map { i, p in var p = p; p.index = i; return p }
+    }
+
+    /// The recorded fields a passage stands for, so themes can say "an internship closing in October"
+    /// from data rather than from guessing at the text.
+    private static func passageMeta(_ item: Item) -> String {
+        var parts = [item.type.singular]
+        if let kind = item.opportunityKind { parts.append(kind.label) }
+        if let deadline = item.deadline {
+            let verb = item.reminderCategory == .event ? "starts" : item.reminderCategory == .task ? "due" : "closes"
+            parts.append("\(verb) \(ResultFacts.dateText(deadline))\(item.deadlineIsUsable ? "" : " (unconfirmed)")")
+        }
+        if item.isOpportunity, item.hasApplied { parts.append("applied") }
+        if item.isStarred { parts.append("starred") }
+        return parts.joined(separator: " · ")
     }
 
     /// Brute-force cosine over every embedded chunk (plan §5: start here, benchmark before anything cleverer).
