@@ -15,6 +15,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var status: UNAuthorizationStatus = .notDetermined
     @State private var revision = 0   // settings live in UserDefaults; bump to re-read after a write
+    @AppStorage(Indexer.Backend.settingKey, store: ReminderSettings.defaults) private var searchBackend: Indexer.Backend = .fused
+    @AppStorage(Indexer.systemSearchKey, store: ReminderSettings.defaults) private var showInSystemSearch = true
+    @State private var rebuilding = false
     @State private var translation: LanguageAvailability.Status?
     @State private var download: TranslationSession.Configuration?
 
@@ -47,6 +50,46 @@ struct SettingsView: View {
                     Section("Last enrichment run") {
                         Text(summary).font(.caption).foregroundStyle(.secondary)
                     }
+                }
+
+                Section {
+                    Picker("Search mode", selection: $searchBackend) {
+                        ForEach(Indexer.Backend.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Button {
+                        Task {
+                            rebuilding = true
+                            await Indexer.rebuildAll(in: ctx)
+                            rebuilding = false
+                        }
+                    } label: {
+                        HStack {
+                            Label("Rebuild search index", systemImage: "arrow.clockwise")
+                            Spacer()
+                            if rebuilding { ProgressView() }
+                        }
+                    }
+                    .disabled(rebuilding)
+                } header: {
+                    Text("Search")
+                } footer: {
+                    Text(searchBackend.explanation + " Rebuild the index if results look out of date after many edits.")
+                }
+
+                Section {
+                    Toggle("Show in iPhone Search", isOn: $showInSystemSearch)
+                        .disabled(rebuilding)
+                        .onChange(of: showInSystemSearch) { _, on in
+                            Task {
+                                rebuilding = true
+                                if on { await Indexer.rebuildAll(in: ctx) } else { try? await Indexer.spotlight.clear() }
+                                rebuilding = false
+                            }
+                        }
+                } header: {
+                    Text("iPhone Search")
+                } footer: {
+                    Text("Saved items appear when you search from the Home Screen, with a short description and a thumbnail; tapping one opens it here. Turning this off also empties the Spotlight search mode above, since both use the same system index. iOS's own Siri & Search settings for the app can hide them too.")
                 }
 
                 Section("Screenshots") {

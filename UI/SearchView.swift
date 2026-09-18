@@ -13,10 +13,9 @@ import SwiftData
 struct SearchView: View {
     @Environment(\.modelContext) private var ctx
     @State private var query = ""
-    @State private var backend: Indexer.Backend = .fused
+    @AppStorage(Indexer.Backend.settingKey, store: ReminderSettings.defaults) private var backend: Indexer.Backend = .fused
     @State private var result = Indexer.Result()
     @State private var typeFilter: ItemType?
-    @State private var rebuilding = false
     @State private var explaining = false
     @State private var isSearching = false
     @State private var expanding = false
@@ -70,25 +69,15 @@ struct SearchView: View {
             }
             .searchable(text: $query, prompt: "Search your fragments")
             .task(id: "\(query)|\(backend.rawValue)") { await run() }
+            .onChange(of: AppState.shared.pendingSearch, initial: true) { _, pending in
+                guard let pending else { return }   // arrived from iPhone Search
+                query = pending
+                AppState.shared.pendingSearch = nil
+            }
             .navigationTitle("Search")
             .navigationDestination(for: Item.self) { item in
                 ItemDetailView(item: item)
                     .onAppear { ctx.insert(Interaction(kind: .foundViaSearch, item: item)) }
-            }
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Picker("Backend", selection: $backend) {
-                            ForEach(Indexer.Backend.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        Button("Rebuild index", systemImage: "arrow.clockwise") {
-                            Task { rebuilding = true; await Indexer.rebuildAll(in: ctx); rebuilding = false; await run() }
-                        }
-                        .disabled(rebuilding)
-                    } label: {
-                        Label(backend.rawValue, systemImage: "slider.horizontal.3")
-                    }
-                }
             }
             .sheet(isPresented: $explaining) {
                 SynthesisView(question: query, passages: Indexer.passages(from: result), items: result.items)

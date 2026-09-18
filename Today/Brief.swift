@@ -37,6 +37,50 @@ nonisolated enum Brief {
     static let horizonDays = 30       // beyond this a deadline isn't yet today's problem
     static let urgentWithinDays = 7   // inside this it always shows, whatever else scores higher
     static let maxRediscovery = 3     // the plan's 3–5 cap applies to the non-urgent half
+    static let deckSize = 4           // cards at a time on Today; "Show more" adds another deck's worth
+
+    // MARK: Today's deck
+
+    struct Deck: Sendable {
+        var cards: [Int]        // indices into the signals, in display order
+        var picked: [UUID]      // everything that has entered the deck today, in order — the input next time
+        var remaining: Int      // open items not yet in the deck
+    }
+
+    /// Urgent dates always show, uncapped. The rest of the deck is what was already picked today, then
+    /// the best not yet shown — so a card set aside or finished makes room for the next, until nothing
+    /// is left. Items already picked are never re-added: setting one aside can't bring it straight back.
+    static func deck(_ signals: [BriefSignals], ids: [UUID], picked: [UUID], extra: Int = 0, now: Date = .now) -> Deck {
+        let dated = urgent(signals, now: now)
+        let position = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let pickedIndices = picked.compactMap { position[$0] }
+        var shown = pickedIndices.filter {
+            signals[$0].isOpen && !isSnoozed(signals[$0], now: now) && !isUrgent(signals[$0], now: now)
+        }
+
+        let taken = Set(dated).union(pickedIndices)
+        let best = worthRevisiting(signals, excluding: taken, limit: .max, now: now)
+        let candidates = best + more(signals, excluding: taken.union(best), now: now)
+        let slots = max(deckSize, dated.count) + extra - dated.count - shown.count
+        let next = Array(candidates.prefix(max(0, slots)))
+        shown += next
+
+        return Deck(cards: dated + shown, picked: picked + next.map { ids[$0] }, remaining: candidates.count - next.count)
+    }
+
+    /// Everything else still open, for when the scored picks run out. No score is claimed for these,
+    /// so they're ordered by plain facts: a date however far off, a star, never opened, newest saved.
+    static func more(_ signals: [BriefSignals], excluding taken: Set<Int> = [], now: Date = .now) -> [Int] {
+        signals.indices
+            .filter { !taken.contains($0) && signals[$0].isOpen && !isSnoozed(signals[$0], now: now) && !isUrgent(signals[$0], now: now) }
+            .sorted { order(signals[$0], index: $0, now: now) < order(signals[$1], index: $1, now: now) }
+    }
+
+    private static func order(_ s: BriefSignals, index: Int, now: Date) -> (Int, Double, Int, Int, Double, Int) {
+        let upcoming = s.deadline.flatMap { daysUntil($0, from: now) >= 0 ? $0 : nil }
+        return (upcoming == nil ? 1 : 0, upcoming?.timeIntervalSince1970 ?? .greatestFiniteMagnitude,
+                s.starred ? 0 : 1, s.lastOpenedAt == nil ? 0 : 1, -s.createdAt.timeIntervalSince1970, index)
+    }
 
     // MARK: Selection
 
@@ -55,11 +99,12 @@ nonisolated enum Brief {
 
     /// The capped half. Fatigue orders it, so recently shown items give way to others — but an
     /// eligible item is never scored out of existence: with few candidates, it simply shows again.
-    static func worthRevisiting(_ signals: [BriefSignals], excluding taken: Set<Int> = [], now: Date = .now) -> [Int] {
+    static func worthRevisiting(_ signals: [BriefSignals], excluding taken: Set<Int> = [],
+                                limit: Int = maxRediscovery, now: Date = .now) -> [Int] {
         Array(signals.indices
             .filter { !taken.contains($0) && isEligible(signals[$0], now: now) && !isUrgent(signals[$0], now: now) }
             .sorted { (raw(signals[$0], now: now), -$0) > (raw(signals[$1], now: now), -$1) }
-            .prefix(maxRediscovery))
+            .prefix(limit))
     }
 
     static func isUrgent(_ s: BriefSignals, now: Date) -> Bool {
@@ -126,8 +171,14 @@ nonisolated enum Brief {
         }
         if s.deadline != nil { return "Has a date you haven't confirmed" }
         if s.starred { return "You starred this" }
-        if s.lastOpenedAt == nil { return "Saved but not opened yet" }
-        return "Not opened in \(daysSince(s.lastOpenedAt ?? s.createdAt, now: now)) days"
+        guard let opened = s.lastOpenedAt else { return "Saved but not opened yet" }
+        let rested = daysSince(opened, now: now)
+        if rested >= 14 { return "Not opened in \(rested) days" }
+        switch daysSince(s.createdAt, now: now) {
+        case 0: return "Saved today"
+        case 1: return "Saved yesterday"
+        case let days: return "Saved \(days) days ago"
+        }
     }
 
     // MARK: Calendar days, not elapsed hours
@@ -153,17 +204,23 @@ nonisolated enum Brief {
     }
 }
 
-/// Today's rediscovery picks, kept for the calendar day so the brief doesn't reshuffle every time
-/// the tab opens — and so "reset" has an original to return to.
+/// Today's deck, kept for the calendar day so it doesn't reshuffle every time the tab opens.
+/// `morning` is how many were picked at the first look of the day — what Reset returns to.
 nonisolated enum BriefStore {
-    static var day: String? { ReminderSettings.defaults.string(forKey: "brief.day") }
+    private static var defaults: UserDefaults { ReminderSettings.defaults }
+
+    static var day: String? { defaults.string(forKey: "brief.day") }
+    static var morning: Int { defaults.integer(forKey: "brief.morning") }
+    static var extra: Int { defaults.integer(forKey: "brief.extra") }
 
     static var ids: [UUID] {
-        (ReminderSettings.defaults.stringArray(forKey: "brief.ids") ?? []).compactMap(UUID.init(uuidString:))
+        (defaults.stringArray(forKey: "brief.ids") ?? []).compactMap(UUID.init(uuidString:))
     }
 
-    static func save(day: String, ids: [UUID]) {
-        ReminderSettings.defaults.set(day, forKey: "brief.day")
-        ReminderSettings.defaults.set(ids.map(\.uuidString), forKey: "brief.ids")
+    static func save(day: String, ids: [UUID], morning: Int, extra: Int) {
+        defaults.set(day, forKey: "brief.day")
+        defaults.set(ids.map(\.uuidString), forKey: "brief.ids")
+        defaults.set(morning, forKey: "brief.morning")
+        defaults.set(extra, forKey: "brief.extra")
     }
 }

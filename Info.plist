@@ -7,6 +7,8 @@
 		<string>com.VincentFG.SecondMind.processing</string>
 		<string>com.VincentFG.SecondMind.refresh</string>
 	</array>
+	<key>CoreSpotlightContinuation</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

@@ -6,8 +6,9 @@
 //  backlog, page dots so the size is never a mystery, and a reason on every card. Actions
 //  are buttons rather than swipe-to-destroy: nothing here should be lost by a flick.
 //
-//  One brief per day. It is rebuilt whenever the tab or the app becomes visible and at midnight;
-//  a new day brings back everything set aside, and Reset does the same on demand.
+//  The deck holds a few cards at a time. Finishing one or setting it aside brings the next in,
+//  "Show more" adds another handful, and Reset returns to this morning's picks. It is rebuilt
+//  whenever the tab or the app becomes visible and at midnight; a new day starts fresh.
 //
 
 import SwiftUI
@@ -18,6 +19,8 @@ struct TodayView: View {
     @Environment(\.scenePhase) private var phase
     @Query private var items: [Item]
     @State private var cards: [Item] = []
+    @State private var remaining = 0
+    @State private var page: UUID?
     @State private var openItem: Item?
 
     private var setAside: Int {
@@ -33,20 +36,21 @@ struct TodayView: View {
                     if cards.isEmpty {
                         clear
                     } else {
-                        TabView {
+                        TabView(selection: $page) {
                             ForEach(cards) { item in
                                 BriefCard(item: item,
                                           onSetAside: { setAside(item) },
-                                          onActed: { withAnimation { cards.removeAll { $0.id == item.id } } },
+                                          onActed: { advance(past: item) },
                                           onOpen: { openItem = item })
                                     .padding(.horizontal, 20)
                                     .padding(.bottom, 44)   // room for the page dots
+                                    .tag(item.id as UUID?)
                             }
                         }
                         .tabViewStyle(.page)
                         .frame(height: 320)
                     }
-                    waiting
+                    moreControl
                 }
                 .padding(.vertical)
             }
@@ -54,7 +58,7 @@ struct TodayView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Reset today", systemImage: "arrow.counterclockwise") { withAnimation { build(reset: true) } }
-                        .accessibilityHint("Brings back everything you set aside today")
+                        .accessibilityHint("Returns to this morning's cards and brings back everything set aside")
                 }
             }
             .navigationDestination(for: Item.self) { ItemDetailView(item: $0) }
@@ -86,19 +90,19 @@ struct TodayView: View {
         guard !cards.isEmpty else { return setAside > 0 ? "All set aside for today" : "You're clear" }
         let urgent = cards.filter { Brief.isUrgent($0.briefSignals, now: .now) }.count
         switch urgent {
-        case 0: return "\(cards.count) worth a look"
+        case 0: return "\(cards.count) to look at"
         case cards.count: return urgent == 1 ? "1 date coming up" : "\(urgent) dates coming up"
-        default: return "\(urgent) coming up · \(cards.count - urgent) to revisit"
+        default: return "\(urgent) coming up · \(cards.count - urgent) more"
         }
     }
 
-    /// Being clear and having set everything aside are different answers, so they read differently.
+    /// Only shown once the deck is genuinely empty, which means nothing open is left to bring in.
     @ViewBuilder private var clear: some View {
         if setAside > 0 {
             ContentUnavailableView {
                 Label("Set aside for today", systemImage: "moon.zzz")
             } description: {
-                Text("You set \(setAside) aside. \(setAside == 1 ? "It comes" : "They come") back tomorrow.")
+                Text("You set \(setAside) aside and there's nothing else open. \(setAside == 1 ? "It comes" : "They come") back tomorrow.")
             } actions: {
                 Button("Bring them back") { withAnimation { build(reset: true) } }
                     .buttonStyle(.bordered)
@@ -110,30 +114,28 @@ struct TodayView: View {
             } description: {
                 Text(items.isEmpty
                      ? "Share a link or a screenshot and it will show up here when it matters."
-                     : "No dates coming up and nothing waiting to be revisited.")
+                     : "Everything you've saved is done, applied, or dismissed.")
             }
             .frame(height: 260)
         }
     }
 
-    @ViewBuilder private var waiting: some View {
-        let now = Date.now
-        let later = items.filter {
-            $0.isOpen && $0.deadline != nil && !cards.contains($0) && ($0.snoozedUntil ?? .distantPast) <= now
-        }.count
-        if later > 0 {
-            Text("\(later) more with dates further out — see Browse")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
+    @ViewBuilder private var moreControl: some View {
+        if remaining > 0 {
+            HStack {
+                Text("\(remaining) more open")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button("Show more", systemImage: "plus.rectangle.on.rectangle") { showMore() }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 20)
         }
     }
 
-    // MARK: Brief
+    // MARK: Deck
 
-    /// Urgent dates are computed live, so a capture made at noon closing in three days shows at
-    /// noon. The rediscovery half is picked once per day and kept: opening the tab again doesn't
-    /// reshuffle it, and Reset returns exactly to this morning's picks.
-    private func build(reset: Bool = false) {
+    private func build(reset: Bool = false, more: Bool = false) {
         let now = Date.now
         let today = Brief.dayKey(now)
         let isNewDay = BriefStore.day != today
@@ -142,29 +144,41 @@ struct TodayView: View {
             for item in items where item.snoozedUntil != nil { item.snoozedUntil = nil }
         }
 
-        let open = items.filter(\.isOpen)
-        let signals = open.map(\.briefSignals)
-        let dated = Brief.urgent(signals, now: now)
-
         var picked = isNewDay ? [] : BriefStore.ids
-        if picked.count < Brief.maxRediscovery {
-            // Top up free slots only. A card set aside or acted on keeps its slot, so the brief
-            // gets shorter through the day instead of refilling.
-            let taken = Set(dated).union(open.indices.filter { picked.contains(open[$0].id) })
-            picked += Brief.worthRevisiting(signals, excluding: taken, now: now)
-                .prefix(Brief.maxRediscovery - picked.count)
-                .map { open[$0].id }
+        var extra = isNewDay ? 0 : BriefStore.extra
+        if reset {
+            picked = Array(picked.prefix(BriefStore.morning))
+            extra = 0
         }
-        BriefStore.save(day: today, ids: picked)
+        if more { extra += Brief.deckSize }
 
-        let byID = Dictionary(uniqueKeysWithValues: open.map { ($0.id, $0) })
-        let revisit = picked.compactMap { byID[$0] }.filter {
-            let s = $0.briefSignals
-            return !Brief.isSnoozed(s, now: now) && !Brief.isUrgent(s, now: now)
-        }
-        cards = dated.map { open[$0] } + revisit
+        let open = items.filter(\.isOpen)
+        let deck = Brief.deck(open.map(\.briefSignals), ids: open.map(\.id), picked: picked, extra: extra, now: now)
+        let morning = isNewDay ? deck.picked.count : BriefStore.morning
+        BriefStore.save(day: today, ids: deck.picked, morning: morning, extra: extra)
+
+        cards = deck.cards.map { open[$0] }
+        remaining = deck.remaining
+        if !cards.contains(where: { $0.id == page }) { page = cards.first?.id }
         record(cards, now: now)
         try? ctx.save()
+    }
+
+    /// The card that follows moves into the same place, so the next one is right there.
+    private func advance(past item: Item) {
+        let position = cards.firstIndex { $0.id == item.id } ?? 0
+        withAnimation {
+            build()
+            if !cards.isEmpty { page = cards[min(position, cards.count - 1)].id }
+        }
+    }
+
+    private func showMore() {
+        let before = cards.count
+        withAnimation {
+            build(more: true)
+            if cards.count > before { page = cards[before].id }   // jump to the first new card
+        }
     }
 
     /// An appearance is logged as `surfaced`, never as `opened` — the plan is explicit that being
@@ -182,8 +196,7 @@ struct TodayView: View {
     private func setAside(_ item: Item) {
         item.snoozedUntil = Brief.startOfTomorrow(after: .now)
         ctx.insert(Interaction(kind: .dismissed, item: item))
-        try? ctx.save()
-        withAnimation { cards.removeAll { $0.id == item.id } }
+        advance(past: item)
     }
 }
 

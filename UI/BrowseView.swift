@@ -2,9 +2,9 @@
 //  BrowseView.swift
 //  SecondMind
 //
-//  Plan §6 "Entities" surface plus stable groupings: by type, by named entity,
-//  by capture kind, by deadline, and what needs attention. Nothing here is a
-//  shifting cluster — every group is a recorded field a person can correct.
+//  Plan §6 "Entities" surface plus stable groupings, laid out like Collections in Photos:
+//  named sections, each a row of tiles that preview what's inside. Tap a tile to open it,
+//  long-press to peek without leaving, tap a section title to see all of its groups at once.
 //
 
 import SwiftUI
@@ -13,20 +13,22 @@ import SwiftData
 struct BrowseView: View {
     @Query(sort: \Item.updatedAt, order: .reverse) private var items: [Item]
     @Query(sort: \Entity.displayName) private var entities: [Entity]
-
-    struct Bucket: Hashable {
-        var title: String
-        var items: [Item]
-    }
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
-            List {
-                starred
-                attention
-                types
-                entityGroups
-                kinds
+        let index = BrowseIndex(items: items, entities: entities)
+        NavigationStack(path: $path) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 30) {
+                    ForEach(BrowseSection.allCases) { section in
+                        if let entries = index.sections[section], !entries.isEmpty {
+                            carousel(section, entries)
+                        }
+                    }
+                    listSection("Media types", index.media)
+                    listSection("Utilities", index.utilities)
+                }
+                .padding(.vertical, 12)
             }
             .overlay {
                 if items.isEmpty {
@@ -35,99 +37,166 @@ struct BrowseView: View {
                 }
             }
             .navigationTitle("Browse")
-            .navigationDestination(for: Bucket.self) { ItemListView(bucket: $0) }
+            .navigationDestination(for: BrowseSection.self) { CollectionGridView(section: $0, path: $path) }
+            .navigationDestination(for: BrowseCollection.self) { ItemListView(collection: $0) }
             .navigationDestination(for: Item.self) { ItemDetailView(item: $0) }
         }
     }
 
     // MARK: Sections
 
-    /// Most recently starred first — the user's own ordering, not the app's.
-    @ViewBuilder private var starred: some View {
-        let picked = items.filter(\.isStarred).sorted { ($0.starredAt ?? .distantPast) > ($1.starredAt ?? .distantPast) }
-        if !picked.isEmpty {
-            Section { bucketRow("Starred", systemImage: "star.fill", picked) }
-        }
-    }
-
-    @ViewBuilder private var attention: some View {
-        let deadlines = items.filter { $0.deadline != nil && $0.isOpen }.sorted { $0.deadline! < $1.deadline! }
-        let review = items.filter { $0.deadlineResolution == .needsReview || $0.captures.contains { $0.processingStatus == .needsReview } }
-        let stuck = items.filter { $0.captures.contains { [.pending, .processing, .failed].contains($0.processingStatus) } }
-        if !deadlines.isEmpty || !review.isEmpty || !stuck.isEmpty {
-            Section("Needs attention") {
-                bucketRow("Upcoming deadlines", systemImage: "calendar.badge.exclamationmark", deadlines)
-                bucketRow("Needs review", systemImage: "questionmark.circle", review)
-                bucketRow("Still processing or failed", systemImage: "clock.arrow.circlepath", stuck)
-            }
-        }
-    }
-
-    @ViewBuilder private var types: some View {
-        Section("By type") {
-            ForEach(ItemType.allCases, id: \.self) { type in
-                bucketRow(type.label, systemImage: type.symbol, items.filter { $0.type == type })
-                if type == .opportunity {
-                    let opportunities = items.filter { $0.type == .opportunity }
-                    ForEach(OpportunityKind.allCases, id: \.self) { kind in
-                        bucketRow(kind.plural, systemImage: kind.symbol, opportunities.filter { $0.opportunityKind == kind })
-                            .padding(.leading, 24)
+    private func carousel(_ section: BrowseSection, _ entries: [CollectionEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header(section)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(entries) { entry in
+                        BrowseTileLink(entry: entry, section: section, path: $path)
+                            .modifier(TileWidth(section: section))
                     }
-                    bucketRow("Opportunities (unsorted)", systemImage: "tray", opportunities.filter { $0.opportunityKind == nil })
-                        .padding(.leading, 24)
                 }
+                .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
         }
     }
 
-    @ViewBuilder private var entityGroups: some View {
-        let linked = entities.filter { !$0.items.isEmpty }
-        if !linked.isEmpty {
-            ForEach(EntityKind.allCases, id: \.self) { kind in
-                let group = linked.filter { $0.kind == kind }
-                if !group.isEmpty {
-                    Section(kind.label) {
-                        ForEach(group) { entity in
-                            NavigationLink(value: Bucket(title: entity.displayName, items: entity.items.sorted { $0.updatedAt > $1.updatedAt })) {
-                                Label(entity.displayName, systemImage: kind.symbol).badge(entity.items.count)
+    /// Pinned is short by design; every other section opens to show all of its groups.
+    @ViewBuilder private func header(_ section: BrowseSection) -> some View {
+        let title = Text(section.title).font(.title3.weight(.bold))
+        Group {
+            if section == .pinned {
+                title
+            } else {
+                NavigationLink(value: section) {
+                    HStack(spacing: 4) {
+                        title
+                        Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows all \(section.title.lowercased())")
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    @ViewBuilder private func listSection(_ title: String, _ entries: [CollectionEntry]) -> some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.title3.weight(.bold)).padding(.horizontal, 20)
+                VStack(spacing: 0) {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { position, entry in
+                        NavigationLink(value: entry.collection) {
+                            HStack(spacing: 12) {
+                                Image(systemName: entry.collection.systemImage)
+                                    .foregroundStyle(entry.collection.tint)
+                                    .frame(width: 28)
+                                Text(entry.collection.title).foregroundStyle(.primary)
+                                Spacer()
+                                Text("\(entry.items.count)").foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if position < entries.count - 1 {
+                            Divider().padding(.leading, 56)
                         }
                     }
                 }
-            }
-        }
-    }
-
-    @ViewBuilder private var kinds: some View {
-        Section("By capture") {
-            ForEach([CaptureKind.screenshot, .link, .typedText, .file], id: \.self) { kind in
-                bucketRow(kind.label + "s", systemImage: kind.symbol, items.filter { $0.captures.contains { $0.kind == kind } })
-            }
-        }
-    }
-
-    @ViewBuilder private func bucketRow(_ title: String, systemImage: String, _ bucket: [Item]) -> some View {
-        if !bucket.isEmpty {
-            NavigationLink(value: Bucket(title: title, items: bucket)) {
-                Label(title, systemImage: systemImage).badge(bucket.count)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 20)
             }
         }
     }
 }
 
-struct ItemListView: View {
-    @Environment(\.modelContext) private var ctx
-    let bucket: BrowseView.Bucket
+/// Two big tiles for Pinned, two-and-a-half elsewhere so the row visibly scrolls; avatars keep their own size.
+private struct TileWidth: ViewModifier {
+    let section: BrowseSection
+
+    func body(content: Content) -> some View {
+        switch section {
+        case .pinned: content.containerRelativeFrame(.horizontal, count: 2, spacing: 12)
+        case .named, .topics: content
+        default: content.containerRelativeFrame(.horizontal, count: 5, span: 2, spacing: 12)
+        }
+    }
+}
+
+/// A tile that opens its group on tap and peeks on long press.
+struct BrowseTileLink: View {
+    let entry: CollectionEntry
+    let section: BrowseSection
+    @Binding var path: NavigationPath
 
     var body: some View {
-        List(bucket.items) { item in
+        NavigationLink(value: entry.collection) {
+            switch section {
+            case .named, .topics: EntityAvatar(entry: entry)
+            default: CollectionTile(entry: entry)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Open", systemImage: "arrow.up.forward.app") { path.append(entry.collection) }
+        } preview: {
+            CollectionPeek(entry: entry)
+        }
+    }
+}
+
+/// "See all": every group in a section, as a grid.
+struct CollectionGridView: View {
+    @Query(sort: \Item.updatedAt, order: .reverse) private var items: [Item]
+    @Query(sort: \Entity.displayName) private var entities: [Entity]
+    let section: BrowseSection
+    @Binding var path: NavigationPath
+
+    var body: some View {
+        let entries = BrowseIndex(items: items, entities: entities).sections[section] ?? []
+        let minimum: CGFloat = (section == .named || section == .topics) ? 96 : 150
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 12, alignment: .top)], spacing: 20) {
+                ForEach(entries) { BrowseTileLink(entry: $0, section: section, path: $path) }
+            }
+            .padding(20)
+        }
+        .overlay {
+            if entries.isEmpty {
+                ContentUnavailableView("Nothing here now", systemImage: "square.grid.2x2")
+            }
+        }
+        .navigationTitle(section.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// What's inside a group. Resolved live, so an item edited into another group leaves this one.
+struct ItemListView: View {
+    @Environment(\.modelContext) private var ctx
+    @Query(sort: \Item.updatedAt, order: .reverse) private var all: [Item]
+    let collection: BrowseCollection
+
+    var body: some View {
+        let items = collection.items(in: all)
+        List(items) { item in
             NavigationLink(value: item) {
-                VStack(alignment: .leading, spacing: 4) {
-                    ItemRow(item: item)
-                    if let d = item.deadline {
-                        Text("Deadline \(d, format: .dateTime.day().month().year()) · \(item.deadlineResolution.rawValue)")
-                            .font(.caption2)
-                            .foregroundStyle(!item.isOpen ? Color.secondary : item.deadlineResolution == .confirmed ? Color.green : Color.orange)
+                HStack(spacing: 12) {
+                    ItemThumb(item: item, size: 52)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ItemRow(item: item)
+                        if let d = item.deadline {
+                            Text("Deadline \(d, format: .dateTime.day().month().year()) · \(item.deadlineResolution.rawValue)")
+                                .font(.caption2)
+                                .foregroundStyle(!item.isOpen ? Color.secondary : item.deadlineResolution == .confirmed ? Color.green : Color.orange)
+                        }
                     }
                 }
             }
@@ -140,7 +209,13 @@ struct ItemListView: View {
                 if item.isOpen { ProgressSwipeButton(item: item) }
             }
         }
-        .navigationTitle(bucket.title)
+        .overlay {
+            if items.isEmpty {
+                ContentUnavailableView("Nothing here now", systemImage: collection.systemImage,
+                                       description: Text("Items leave a group when they're edited, finished, or deleted."))
+            }
+        }
+        .navigationTitle(collection.title)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

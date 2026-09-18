@@ -6,21 +6,48 @@
 //  `CSUserQuery` (lexical + semantic, system-ranked). No model bundled by the app.
 //  Ranking is opaque, so hits carry rank order only.
 //
+//  The same index is what iPhone Search reads (plan §5 "system discovery"), so each item also
+//  carries what that screen shows: a description, a thumbnail, dates, and a ranking hint.
+//
 
 import Foundation
 import CoreSpotlight
+
+/// One item as iPhone Search and the in-app Spotlight mode see it.
+nonisolated struct SpotlightEntry: Sendable {
+    var itemID: UUID
+    var title: String
+    var text: String           // searched, never shown
+    var description: String    // shown under the title in iPhone Search
+    var keywords: [String]
+    var thumbnail: Data?
+    var created: Date
+    var modified: Date
+    var due: Date?
+    var rank: Int              // 0–100, higher is more important among this app's items
+}
 
 nonisolated struct SpotlightIndex: SearchBackend {
     let name = "Spotlight"
     static let domain = "items"
     static let maxText = 20_000
 
-    func replace(itemID: UUID, title: String, text: String, keywords: [String] = []) async throws {
+    func replace(_ entry: SpotlightEntry) async throws {
         let attrs = CSSearchableItemAttributeSet(contentType: .text)
-        attrs.title = title
-        attrs.textContent = String(text.prefix(Self.maxText))
-        attrs.keywords = keywords.isEmpty ? nil : keywords
-        let item = CSSearchableItem(uniqueIdentifier: itemID.uuidString, domainIdentifier: Self.domain, attributeSet: attrs)
+        attrs.title = entry.title
+        attrs.displayName = entry.title
+        attrs.contentDescription = entry.description
+        attrs.textContent = String(entry.text.prefix(Self.maxText))
+        attrs.keywords = entry.keywords.isEmpty ? nil : entry.keywords
+        attrs.thumbnailData = entry.thumbnail
+        attrs.contentCreationDate = entry.created
+        attrs.contentModificationDate = entry.modified
+        attrs.dueDate = entry.due
+        attrs.rankingHint = NSNumber(value: min(100, max(0, entry.rank)))
+        let item = CSSearchableItem(uniqueIdentifier: entry.itemID.uuidString, domainIdentifier: Self.domain, attributeSet: attrs)
+        // Spotlight drops items a month after indexing unless told otherwise; a saved item must not
+        // quietly disappear from search.
+        item.expirationDate = .distantFuture
         try await CSSearchableIndex.default().indexSearchableItems([item])
     }
 

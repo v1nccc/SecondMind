@@ -10,6 +10,7 @@
 import Foundation
 import SwiftData
 import Accelerate
+import UIKit
 
 enum Indexer {
     static let fts = FTSIndex.open(at: AppGroup.container.appending(path: "search.sqlite"))
@@ -21,6 +22,18 @@ enum Indexer {
     enum Backend: String, CaseIterable, Identifiable {
         case fused = "Hybrid", fts = "FTS5", semantic = "Semantic", spotlight = "Spotlight"
         var id: String { rawValue }
+
+        /// Chosen once in Settings and kept (App Group defaults, alongside the other settings).
+        static let settingKey = "search.backend"
+
+        var explanation: String {
+            switch self {
+            case .fused: "Exact words and meaning together. The best all-round choice."
+            case .fts: "Exact words only — names, acronyms, IDs. Fast and predictable, but misses paraphrases."
+            case .semantic: "Meaning only. Finds things described differently, but can miss exact names. Shows a similarity score per result."
+            case .spotlight: "Apple's system search over your items, for comparison."
+            }
+        }
     }
 
     struct Result {
@@ -38,9 +51,61 @@ enum Indexer {
         let docs = item.captures.flatMap(\.chunks).map { FTSIndex.Doc(text: $0.text, reference: $0.sourceReferences.first) }
             + [FTSIndex.Doc(text: fieldsText(item), reference: nil)]
         try? await fts.replace(itemID: item.id, title: item.title, docs: docs)
-        try? await spotlight.replace(itemID: item.id, title: item.title,
-                                     text: item.searchText + "\n\n" + fieldsText(item),
-                                     keywords: item.entities.map(\.displayName))
+        guard showsInSystemSearch else { return }
+        try? await spotlight.replace(await spotlightEntry(item))
+    }
+
+    // MARK: iPhone Search
+
+    static let systemSearchKey = "spotlight.enabled"
+    static let indexVersion = 2   // 2: items no longer expire after a month; descriptions, thumbnails, ranking
+
+    /// On by default. Off removes items from iPhone Search — and from the in-app Spotlight mode,
+    /// because both read the same system index; there is no way to index for one and not the other.
+    static var showsInSystemSearch: Bool {
+        ReminderSettings.defaults.object(forKey: systemSearchKey) as? Bool ?? true
+    }
+
+    /// Items indexed before a change to what's stored keep their old form until re-indexed — including
+    /// the one-month expiry. A version bump re-indexes everything once.
+    static func upgradeIfNeeded(in ctx: ModelContext) async {
+        let key = "search.indexVersion"
+        guard ReminderSettings.defaults.integer(forKey: key) < indexVersion else { return }
+        await rebuildAll(in: ctx)
+        ReminderSettings.defaults.set(indexVersion, forKey: key)
+    }
+
+    private static func spotlightEntry(_ item: Item) async -> SpotlightEntry {
+        var facts = [item.opportunityKind?.label ?? item.type.singular]
+        if let deadline = item.deadline, item.deadlineIsUsable, item.isOpen, deadline >= Calendar.current.startOfDay(for: .now) {
+            let verb = item.reminderCategory == .event ? "starts" : item.reminderCategory == .task ? "due" : "closes"
+            facts.append("\(verb) \(deadline.formatted(.dateTime.day().month(.abbreviated)))")
+        }
+        if item.isStarred { facts.append("Starred") }
+        let excerpt = (item.summary ?? item.searchText)
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        let description = facts.joined(separator: " · ") + (excerpt.isEmpty ? "" : " — " + String(excerpt.prefix(160)))
+
+        var thumbnail: Data?
+        if let asset = item.previewAsset {
+            thumbnail = await Thumbnail.load(asset, maxPixel: 180)?.jpegData(compressionQuality: 0.7)
+        }
+
+        // Starred first, open items above finished ones; a date coming up nudges it higher.
+        var rank = 50
+        if item.isStarred { rank += 30 }
+        if item.wantsReminders { rank += 10 }
+        if !item.isOpen { rank -= 30 }
+
+        return SpotlightEntry(itemID: item.id, title: item.title,
+                              text: item.searchText + "\n\n" + fieldsText(item),
+                              description: description,
+                              keywords: item.entities.map(\.displayName) + [item.type.singular] + [item.opportunityKind?.label].compactMap { $0 },
+                              thumbnail: thumbnail,
+                              created: item.createdAt, modified: item.updatedAt,
+                              due: item.deadlineIsUsable ? item.deadline : nil,
+                              rank: rank)
     }
 
     /// Extracted and user-set fields worth finding by (plan §5 "index source text as well as useful

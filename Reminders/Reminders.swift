@@ -133,7 +133,9 @@ enum Reminders {
 @Observable
 final class AppState {
     static let shared = AppState()
-    var openItemID: UUID?
+    var openItemID: UUID?          // a tapped reminder or iPhone Search result
+    var tab: RootTab = .today
+    var pendingSearch: String?     // "Search in app" from iPhone Search
 }
 
 nonisolated final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {

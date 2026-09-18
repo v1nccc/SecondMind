@@ -29,6 +29,9 @@ final class Processor {
         isRunning = true
         defer { isRunning = false }
 
+        // One-time re-index when what's stored for search changed (not in a 30-second background refresh).
+        if stage == .full { await Indexer.upgradeIfNeeded(in: ctx) }
+
         CaptureStore.drainInbox(in: ctx)
 
         let all = (try? ctx.fetch(FetchDescriptor<Capture>(sortBy: [SortDescriptor(\.capturedAt)]))) ?? []
