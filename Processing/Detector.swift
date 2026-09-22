@@ -18,19 +18,32 @@ nonisolated enum DateCue: String, Sendable {
     static let before = 40   // UTF-16 units of context; cues usually precede the date
     static let after = 25
 
+    /// The window never crosses into the next line: "Application deadline: 30 Sept" followed by
+    /// "Posted on 1 Sept" must not read as a posting date. A label on the line above still counts,
+    /// because screenshots often put "Deadline" on one line and the date under it.
     static func around(_ field: DetectedField, in text: String) -> DateCue {
         let ns = text as NSString
         let range = field.reference.nsRange
         guard range.location != NSNotFound, NSMaxRange(range) <= ns.length else { return .none }
-        let start = max(0, range.location - before)
-        let end = min(ns.length, NSMaxRange(range) + after)
-        let window = ns.substring(with: NSRange(location: start, length: end - start)).lowercased()
 
-        // Publication first: "Posted 30 September" is a timestamp even though it looks like a date.
-        if publishedCues.contains(where: window.contains) { return .published }
-        if deadlineCues.contains(where: window.contains) { return .deadline }
-        if eventCues.contains(where: window.contains) { return .event }
-        return .none
+        let line = ns.lineRange(for: range)
+        let start = max(line.location, range.location - before)
+        let end = min(NSMaxRange(line), NSMaxRange(range) + after)
+        if let cue = classify(ns.substring(with: NSRange(location: start, length: end - start))) { return cue }
+
+        guard line.location > 0 else { return .none }
+        let previous = ns.lineRange(for: NSRange(location: line.location - 1, length: 0))
+        let tail = max(previous.location, NSMaxRange(previous) - before)
+        return classify(ns.substring(with: NSRange(location: tail, length: NSMaxRange(previous) - tail))) ?? .none
+    }
+
+    /// Publication first: "Posted 30 September" is a timestamp even though it looks like a date.
+    private static func classify(_ window: String) -> DateCue? {
+        let w = window.lowercased()
+        if publishedCues.contains(where: w.contains) { return .published }
+        if deadlineCues.contains(where: w.contains) { return .deadline }
+        if eventCues.contains(where: w.contains) { return .event }
+        return nil
     }
 
     /// Worth proposing as a deadline when the words say it is something to act on, or — with no

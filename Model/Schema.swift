@@ -110,6 +110,7 @@ final class Capture {
     var enrichmentAttempts: Int?         // optional: added after first store; lightweight migration
     var enrichmentNote: String?          // why enrichment is unavailable / failed, for the UI
     var editedAt: Date?                  // user corrected rawText by hand; OCR must not overwrite it
+    var derivedFrom: UUID?               // a picture read from this item's linked page (the link capture's id)
 
     var canonicalURL: URL?
     var fetchStatus: FetchStatus

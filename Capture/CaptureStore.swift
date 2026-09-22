@@ -115,16 +115,40 @@ enum CaptureStore {
         try? ctx.save()
     }
 
-    /// Removes one capture from an item that has others; the item and its other evidence stay.
+    /// Removes one capture — and any pictures read from it, if it's a link — from an item that keeps
+    /// something else. Never empties an item: that's deleting the item, which is a different action.
     static func deleteCapture(_ c: Capture, in ctx: ModelContext) {
-        guard let item = c.item, item.captures.count > 1 else { return }
-        if let name = c.assetFilename {
-            try? FileManager.default.removeItem(at: AppGroup.assets.appending(path: name))
+        guard let item = c.item, c.canBeRemoved else { return }
+        let derived = item.captures.filter { $0.derivedFrom == c.id }
+        for capture in derived + [c] {
+            if let name = capture.assetFilename {
+                try? FileManager.default.removeItem(at: AppGroup.assets.appending(path: name))
+            }
+            ctx.delete(capture)
         }
-        ctx.delete(c)
         try? ctx.save()
         Processor.shared.refresh(item)
         Task { await Indexer.reindex(item) }
+    }
+
+    /// Pictures a link's previous read brought in, cleared before it's read again.
+    static func removeDerived(from link: Capture, in ctx: ModelContext) {
+        guard let item = link.item else { return }
+        let derived = item.captures.filter { $0.derivedFrom == link.id }   // collected first: deleting mutates the relationship
+        for capture in derived {
+            if let name = capture.assetFilename {
+                try? FileManager.default.removeItem(at: AppGroup.assets.appending(path: name))
+            }
+            ctx.delete(capture)
+        }
+    }
+
+    /// Asks the next processing run to fetch the page again, from a clean slate of attempts.
+    static func rereadLink(_ c: Capture, in ctx: ModelContext) {
+        guard c.kind == .link else { return }
+        c.fetchStatus = .pending
+        c.fetchAttempts = 0
+        reprocess(c, in: ctx)
     }
 
     static func delete(_ item: Item, in ctx: ModelContext) {
@@ -162,5 +186,16 @@ enum CaptureStore {
     private static func exists(_ id: UUID, in ctx: ModelContext) -> Bool {
         let d = FetchDescriptor<Capture>(predicate: #Predicate { $0.id == id })
         return ((try? ctx.fetchCount(d)) ?? 0) > 0
+    }
+}
+
+extension Capture {
+    /// A picture read from this item's linked page rather than one the person captured.
+    var isFromLinkedPage: Bool { derivedFrom != nil }
+
+    /// Removing it (with any pictures read from it) still leaves the item something of its own.
+    var canBeRemoved: Bool {
+        guard let item else { return false }
+        return item.captures.contains { $0.id != id && $0.derivedFrom != id }
     }
 }

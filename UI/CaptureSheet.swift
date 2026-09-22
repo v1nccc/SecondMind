@@ -16,9 +16,14 @@ struct CaptureSheet: View {
 
     @Environment(\.modelContext) private var ctx
     @Environment(\.dismiss) private var dismiss
-    var item: Item? = nil
+    let item: Item?
 
-    @State private var mode: Mode = .note
+    @State private var mode: Mode
+
+    init(item: Item? = nil, initialMode: Mode = .note) {
+        self.item = item
+        _mode = State(initialValue: initialMode)
+    }
     @State private var text = ""
     @State private var link = ""
     @State private var context = ""

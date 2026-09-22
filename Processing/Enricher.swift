@@ -263,7 +263,8 @@ enum Enricher {
     /// Authorship on every part: the task rule in Taxonomy binds to "your own words".
     private static func labeledSource(_ texts: [String], _ captures: [Capture]) -> String {
         zip(captures, texts).map { c, text in
-            "[\(c.kind.label.lowercased()) · \(c.contentOrigin == .userAuthored ? "your own words" : "imported")]\n\(text)"
+            let kind = c.isFromLinkedPage ? "picture from the linked page" : c.kind == .link ? "web page" : c.kind.label.lowercased()
+            return "[\(kind) · \(c.contentOrigin == .userAuthored ? "your own words" : "imported")]\n\(text)"
         }.joined(separator: "\n\n")
     }
 

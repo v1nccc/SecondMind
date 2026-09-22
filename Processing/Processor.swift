@@ -29,8 +29,11 @@ final class Processor {
         isRunning = true
         defer { isRunning = false }
 
-        // One-time re-index when what's stored for search changed (not in a 30-second background refresh).
-        if stage == .full { await Indexer.upgradeIfNeeded(in: ctx) }
+        // One-time upgrades when what's stored changed (not in a 30-second background refresh).
+        if stage == .full {
+            await Indexer.upgradeIfNeeded(in: ctx)
+            upgradeLinksIfNeeded(in: ctx)
+        }
 
         CaptureStore.drainInbox(in: ctx)
 
@@ -157,7 +160,7 @@ final class Processor {
                     c.filteredLineCount = out.filteredLines
                 }
             case .link:
-                await fetchMetadata(for: c)   // the URL is already searchable; metadata is a bonus
+                await readLink(c, in: ctx)   // the URL is already searchable; the page is a bonus
             case .file:
                 c.processingStatus = .unsupported
                 return
@@ -174,7 +177,8 @@ final class Processor {
 
             c.lastProcessingError = nil
             let empty = c.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            c.processingStatus = empty ? .needsReview : .ready
+            // A page's picture with no text is still its picture; only a capture of the person's own needs review.
+            c.processingStatus = empty && c.derivedFrom == nil ? .needsReview : .ready
         } catch {
             c.processingStatus = .failed
             c.lastProcessingError = error.localizedDescription
@@ -188,21 +192,73 @@ final class Processor {
         c.sourceRevision += 1
     }
 
-    private func fetchMetadata(for c: Capture) async {
-        guard let url = c.sourceURL, c.fetchStatus == .pending || c.fetchStatus == .failed else { return }
+    /// Reads the linked page and brings its pictures in as captures of the same item, read like
+    /// screenshots. A re-read replaces what the previous read brought in.
+    private func readLink(_ c: Capture, in ctx: ModelContext) async {
+        guard let url = c.sourceURL, c.fetchStatus == .pending || c.fetchStatus == .failed,
+              c.fetchAttempts < LinkReader.maxAttempts else { return }
         c.fetchAttempts += 1
         c.lastFetchAt = .now
+        try? ctx.save()
+
+        let result = await LinkReader.read(url)
+        if let page = result.page {
+            c.sourceTitle = page.title ?? c.sourceTitle
+            c.canonicalURL = page.canonicalURL
+        }
+        if let text = result.text { replaceText(of: c, with: text) }
+        c.fetchStatus = switch result.outcome {
+        case .fullText: .fullText
+        case .metadataOnly: .metadataOnly
+        case .blocked: .blocked
+        case .failed: .failed
+        }
+        if result.outcome == .failed { await metadataFallback(for: c, url: url) }
+
+        // Every picture is kept, text or not: they're part of what was saved, and the person can
+        // check them — or remove one — in the item's gallery.
+        guard !result.pictures.isEmpty, let item = c.item else { return }
+        CaptureStore.removeDerived(from: c, in: ctx)
+        for picture in result.pictures {
+            if Task.isCancelled { break }
+            guard let added = try? CaptureStore.addScreenshot(picture.data, ext: picture.ext, to: item, in: ctx) else { continue }
+            added.sourceURL = picture.url
+            added.derivedFrom = c.id
+            await process(added, in: ctx)
+        }
+    }
+
+    /// When the page can't be fetched directly, the system's link-preview reader sometimes still gets a title.
+    private func metadataFallback(for c: Capture, url: URL) async {
         let provider = LPMetadataProvider()
         provider.timeout = 10
-        do {
-            let md = try await provider.startFetchingMetadata(for: url)
-            c.sourceTitle = md.title
-            c.canonicalURL = md.url
-            c.fetchStatus = .metadataOnly
-            replaceText(of: c, with: [md.title, url.absoluteString].compactMap { $0 }.joined(separator: "\n"))
-        } catch {
-            c.fetchStatus = .failed
+        guard let md = try? await provider.startFetchingMetadata(for: url), let title = md.title else { return }
+        c.sourceTitle = title
+        c.canonicalURL = md.url
+        c.fetchStatus = .metadataOnly
+        replaceText(of: c, with: [title, url.absoluteString].joined(separator: "\n"))
+    }
+
+    /// Links saved before the reader existed only have a title. Read them once properly, and let
+    /// enrichment see the fuller text; fields set by hand are kept as always.
+    private func upgradeLinksIfNeeded(in ctx: ModelContext) {
+        let key = "links.readerVersion"
+        guard ReminderSettings.defaults.integer(forKey: key) < LinkReader.version else { return }
+        let links = ((try? ctx.fetch(FetchDescriptor<Capture>())) ?? []).filter {
+            $0.kind == .link && ($0.fetchStatus == .metadataOnly || $0.fetchStatus == .failed)
         }
+        for c in links {
+            c.fetchStatus = .pending
+            c.fetchAttempts = 0
+            c.processingStatus = .pending
+            c.processingAttempts = 0
+            for sibling in c.item?.captures ?? [] {
+                sibling.enrichmentStatus = .notRequested
+                sibling.enrichmentAttempts = 0
+            }
+        }
+        try? ctx.save()
+        ReminderSettings.defaults.set(LinkReader.version, forKey: key)
     }
 
     private func rebuildChunks(of c: Capture, in ctx: ModelContext) {

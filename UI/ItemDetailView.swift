@@ -35,7 +35,8 @@ struct ItemDetailView: View {
             ProgressSection(item: item)
             GeneratedSection(item: item)
 
-            ForEach(item.captures.sorted { $0.capturedAt < $1.capturedAt }) { capture in
+            // Pictures read from a link's page live in that link's gallery, not as sections of their own.
+            ForEach(item.captures.filter { !$0.isFromLinkedPage }.sorted { $0.capturedAt < $1.capturedAt }) { capture in
                 Section {
                     CaptureCard(capture: capture) { askReenrich = true }
                 } header: {
@@ -358,6 +359,7 @@ struct CaptureCard: View {
     @State private var confirmingRemove = false
     @State private var replacement: PhotosPickerItem?
     @State private var pending: PendingImage?
+    @State private var addingScreenshot = false
 
     struct PendingImage: Identifiable {
         let id = UUID()
@@ -378,10 +380,12 @@ struct CaptureCard: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Opens the image full screen")
             }
-            if let url = capture.sourceURL {
+            if capture.kind == .link, let url = capture.sourceURL {
                 Link(destination: url) {
                     Label(capture.sourceTitle ?? url.absoluteString, systemImage: "safari").lineLimit(2)
                 }
+                linkStatus
+                PagePictures(link: capture)
             }
 
             LabeledContent("Status", value: capture.processingStatus.label)
@@ -426,19 +430,25 @@ struct CaptureCard: View {
                         }
                     }
                 }
-                if (capture.item?.captures.count ?? 0) > 1 {
+                if capture.canBeRemoved {
                     Button("Remove", systemImage: "trash", role: .destructive) { confirmingRemove = true }
                 }
             }
             .font(.caption).buttonStyle(.bordered)
             .sheet(isPresented: $editing) { CaptureEditSheet(capture: capture, onSaved: onSourceChanged) }
+            .sheet(isPresented: $addingScreenshot) {
+                if let item = capture.item { CaptureSheet(item: item, initialMode: .screenshot) }
+            }
             .sheet(item: $pending) { p in
                 ReplaceImageSheet(image: p.image) {
                     CaptureStore.replaceAsset(capture, data: p.data, ext: p.ext, in: ctx)
                     Task { await Processor.shared.run(in: ctx); onSourceChanged() }
                 }
             }
-            .confirmationDialog("Remove this \(capture.kind.label.lowercased()) from the item?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+            .confirmationDialog(capture.kind == .link && capture.item?.captures.contains(where: { $0.derivedFrom == capture.id }) == true
+                                ? "Remove this link and the pictures read from its page?"
+                                : "Remove this \(capture.kind.label.lowercased()) from the item?",
+                                isPresented: $confirmingRemove, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     CaptureStore.deleteCapture(capture, in: ctx)
                     onSourceChanged()
@@ -454,6 +464,47 @@ struct CaptureCard: View {
                     replacement = nil
                 }
             }
+        }
+    }
+
+    /// What reading the page produced, and what to do when it fell short.
+    @ViewBuilder private var linkStatus: some View {
+        switch capture.fetchStatus {
+        case .pending:
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the page…") }
+                .font(.caption).foregroundStyle(.secondary)
+        case .fullText:
+            Label("Page read", systemImage: "doc.text.magnifyingglass").font(.caption).foregroundStyle(.secondary)
+        case .metadataOnly:
+            linkNote("Only the page's title and description could be read.", retry: true, screenshot: true)
+        case .blocked:
+            linkNote("This site needs you signed in, so only its preview could be read. A screenshot captures the rest.",
+                     retry: true, screenshot: true)
+        case .failed:
+            linkNote(capture.fetchAttempts >= LinkReader.maxAttempts
+                     ? "Couldn't reach the page after \(LinkReader.maxAttempts) tries."
+                     : "Couldn't reach the page. It'll try again next time the app opens.",
+                     retry: true, screenshot: true)
+        case .notApplicable:
+            EmptyView()
+        }
+    }
+
+    private func linkNote(_ message: String, retry: Bool, screenshot: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(message).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                if screenshot {
+                    Button("Add a screenshot", systemImage: "camera.viewfinder") { addingScreenshot = true }
+                }
+                if retry {
+                    Button("Read again", systemImage: "arrow.clockwise") {
+                        CaptureStore.rereadLink(capture, in: ctx)
+                        Task { await Processor.shared.run(in: ctx); onSourceChanged() }
+                    }
+                }
+            }
+            .font(.caption).buttonStyle(.bordered)
         }
     }
 
